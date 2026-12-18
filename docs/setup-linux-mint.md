@@ -46,7 +46,11 @@ is never passed as an argument and is stored only as a salted scrypt hash in the
 docker exec -it mewtphotos-server node --disable-warning=ExperimentalWarning server/set-admin-password.ts
 ```
 
-Then open **http://192.168.4.20:8788/dashboard** from any device on the home network and log in. The session
+Run it from the laptop with `ssh mewt@192.168.4.20` first. Type the password yourself; never paste it into
+chats or notes.
+
+Then open **http://192.168.4.20:8788/dashboard** from any device on the home network and log in. The
+**Photo Backup** tile on the mewtMini homepage (`http://192.168.4.20:3000`) links straight here. The session
 lasts 30 days (use **Log out** on the dashboard to end it early). Wrong passwords are throttled per device.
 
 Change the password by running the same command again; remove it (back to loopback-only) with:
@@ -57,6 +61,11 @@ docker exec -it mewtphotos-server node --disable-warning=ExperimentalWarning ser
 
 Changing or clearing the password signs out every logged-in dashboard. No container restart is needed.
 Traffic is plain HTTP, so only use this on Wi-Fi you trust.
+
+![Dashboard login page on another home device](images/dashboard-login.png)
+
+> **Asked for a pairing code instead of a password?** You opened `http://192.168.4.20:8788/` (the phone
+> pairing page), not `/dashboard`. Add `/dashboard` to the address.
 
 ### Without a password: SSH port forwarding
 
@@ -114,4 +123,45 @@ history, and iPhone device key carry over seamlessly without re-uploading:
    Confirm `0 missing, 0 corrupt, 0 database problems`.
 6. **Point your iPhone at `mewtMini`:**
    Open **Mewt Photos** → **Server** tab → **Edit address** → enter **`http://192.168.4.20:8788`** → **Save**.
-   Your existing Keychain device key stays valid without re-pairing!
+   Your existing Keychain device key stays valid without re-pairing, **if** this database was migrated
+   from the same laptop database the phone was paired with. Otherwise pair again (section 5).
+
+## 5. Pointing the iPhone app at the Mac mini
+
+Each server (laptop and Mac mini) keeps its own list of paired phones, so a laptop pairing code does not
+work on the Mac mini. If the app shows a connection issue after you change the address, pair with the Mac mini:
+
+1. Get a code (valid about 10 minutes) from the Mac mini dashboard, or over SSH:
+   ```bash
+   ssh mewt@192.168.4.20 'curl -s http://127.0.0.1:8788/api/v1/admin/pairing'
+   ```
+   The JSON has `code`, `expiresAt` and a `qrSvg` QR code.
+2. In the app, set the server to **`http://192.168.4.20:8788`**, enter the code (or scan the QR) and tap **Pair**.
+3. Tap **Back up**. No laptop or `Start Backup.cmd` is involved.
+
+To check that the phone can reach the server at all, open `http://192.168.4.20:8788/api/v1/health` in Safari
+on the phone. It should show `{"ok":true,...}`.
+
+## 6. Updating the server on mewtMini
+
+`/home/mewt/codes/mewtphotos` is a plain copy, not a git checkout. From the laptop repo:
+
+1. **Wait until no backup is running.** Rebuilding restarts the container and cuts off an upload in progress.
+2. Keep a rollback copy:
+   ```bash
+   ssh mewt@192.168.4.20 'cd /home/mewt/codes && \
+     tar czf mewtphotos-code-backup-$(date +%Y%m%d).tgz --exclude=mewtphotos/data --exclude=mewtphotos/ios mewtphotos && \
+     cp mewtphotos/data/mewtphotos.db mewtphotos-db-backup-$(date +%Y%m%d).db && \
+     docker image tag linux-mint-mewtphotos:latest linux-mint-mewtphotos:previous'
+   ```
+3. Copy the committed code over and rebuild:
+   ```bash
+   git archive HEAD -- server shared web scripts deploy docs package.json package-lock.json tsconfig.json vite.config.ts README.md \
+     | ssh mewt@192.168.4.20 'cd /home/mewt/codes/mewtphotos && tar xf -'
+   ssh mewt@192.168.4.20 'cd /home/mewt/codes/mewtphotos/deploy/linux-mint && docker compose up -d --build'
+   ```
+4. Check: `docker ps` shows `(healthy)`, `curl http://192.168.4.20:8788/api/v1/health` returns `ok`, and the
+   phone still backs up without re-pairing (the database, and so the pairings, are untouched).
+
+Rollback: retag `linux-mint-mewtphotos:previous` as `latest`, restore the tarball, then
+`docker compose up -d` (no `--build`).

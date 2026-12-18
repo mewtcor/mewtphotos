@@ -26,6 +26,18 @@ Work down this list:
 6. **Quick test from the PC:** open `http://<iPhone address shown in the window>/api/v1/health` in the
    PC's browser. If that works but the iPhone cannot connect, the cause is items 2 to 5.
 
+## The iPhone app says "connection issue" after switching to the Mac mini
+
+The laptop and the Mac mini each keep their own pairings. Changing the address alone is not enough: pair
+once with the Mac mini's code. See [Mac mini setup, section 5](setup-linux-mint.md#5-pointing-the-iphone-app-at-the-mac-mini).
+If Safari on the phone shows `{"ok":true,...}` at `http://192.168.4.20:8788/api/v1/health`, the network is fine
+and pairing is the fix.
+
+## The Mac mini dashboard asks for a pairing code
+
+You are on the phone pairing page (`http://192.168.4.20:8788/`). The dashboard is at
+`http://192.168.4.20:8788/dashboard` and asks for the dashboard password instead.
+
 ## "Server restart required"
 
 The PC's network address changed (different Wi-Fi, or the router gave a new address). Stop the app,

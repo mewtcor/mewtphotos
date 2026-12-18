@@ -8,7 +8,22 @@ No cloud, no account, no subscription. Nothing is ever deleted from the iPhone.
 - **Priority:** integrity. A file is reported as backed up only after it has been written,
   re-read from disk, hashed with SHA-256, placed in the backup folder, and recorded.
 
-## Quick start
+## Everyday backups: the Mac mini (no laptop needed)
+
+The Mac mini (`mewtMini`, `192.168.4.20`) runs Mewt Photos 24/7 in Docker. It starts on its own after a
+reboot, so there is nothing to launch: open the **Mewt Photos** iPhone app and tap **Back up**.
+
+| | Mac mini (everyday) | Windows laptop (optional) |
+|---|---|---|
+| Server address in the app | `http://192.168.4.20:8788` | `http://<laptop IP>:8787` |
+| How it runs | Always on (Docker, `restart: unless-stopped`) | Only while `Start Backup.cmd` is open |
+| Backup folder | `/mnt/external/Media/iphonePhotosBackup` | `Pictures\iPhone Backup` |
+| Dashboard | `http://192.168.4.20:8788/dashboard` (password) or the **Photo Backup** tile on the mewtMini homepage | `http://127.0.0.1:8787/dashboard` |
+
+Each server keeps its own pairing. After you change the address in the app, pair once with **that** server's
+code. See [Mac mini setup](docs/setup-linux-mint.md#5-pointing-the-iphone-app-at-the-mac-mini).
+
+## Quick start (Windows laptop)
 
 1. Double-click **`Start Backup.cmd`** (or run `.\scripts\start-backup.ps1` in PowerShell).
    The first run installs dependencies into this folder and builds the web pages.
