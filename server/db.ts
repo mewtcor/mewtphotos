@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS logs (
   code TEXT NOT NULL,
   message TEXT NOT NULL
 );
+
+-- Dashboard logins from other home devices; only the SHA-256 of each cookie token is kept.
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 `;
 
 export function openDb(file: string): Db {

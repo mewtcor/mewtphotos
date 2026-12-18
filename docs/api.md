@@ -5,7 +5,10 @@ Base path `/api/v1`. JSON unless noted. Request and response shapes are defined 
 for any client, including a future native iOS app.
 
 - **Sender endpoints** need `Authorization: Bearer <device key>` (obtained by pairing).
-- **Admin endpoints** (`/admin/...`) answer only to the PC itself (loopback) and take no key.
+- **Admin endpoints** (`/admin/...`) answer to the server computer itself (loopback) with no key. Other devices
+  on the home network may use them only after a dashboard password is set (`npm run set-admin-password`) and
+  they log in via `POST /admin/login`, which sets the `mewtphotos_admin` session cookie. Without a password they
+  get `403 admin_local_only`; with one but no valid session, `401 admin_login_required`.
 - Errors: non-2xx with `{ "error": "<code>", "message": "<human text>", ... }`.
 
 ## Pairing and status
@@ -69,6 +72,8 @@ completed an upload with that `assetId`. Intended for a client with stable asset
 
 | Method | Path | Purpose |
 |---|---|---|
+| POST | `/admin/login` | `{ password }` → sets the session cookie. `401 wrong_password`, `429 too_many_attempts`, `403 admin_local_only` when no password is set |
+| POST | `/admin/logout` | Ends the current session and clears the cookie |
 | GET | `/admin/overview` | Everything the dashboard shows (`Overview`) |
 | GET | `/admin/pairing` | Current pairing code, URL and QR code (SVG) |
 | PUT | `/admin/settings` | Partial `Settings` update; validates the backup folder |

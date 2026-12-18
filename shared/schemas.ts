@@ -16,6 +16,11 @@ export const PairRequest = z.object({
   deviceName: z.string().trim().min(1).max(80),
 });
 
+/** Dashboard login from another device on the home network (only once a password has been set). */
+export const AdminLogin = z.object({
+  password: z.string().min(1).max(1024),
+});
+
 export const SessionCreate = z.object({
   method: z.enum(['safari', 'shortcut', 'native']),
   selectedCount: z.number().int().min(0).max(1_000_000),
@@ -137,6 +142,8 @@ export interface Overview {
     startedAt: number;
     restartRequired: boolean;
     version: string;
+    /** How this dashboard got in: from the server itself, or with the dashboard password. */
+    adminAccess: 'loopback' | 'session';
   };
   settings: Settings;
   storage: { freeBytes: number; backupBytes: number };

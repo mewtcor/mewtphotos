@@ -1,5 +1,5 @@
-// HTTP layer: versioned JSON API for senders (/api/v1/...), loopback-only admin API for the
-// dashboard (/api/v1/admin/...), live events, and the built web UI.
+// HTTP layer: versioned JSON API for senders (/api/v1/...), admin API for the dashboard
+// (/api/v1/admin/...: loopback, or a password login from the LAN), live events, and the built web UI.
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -13,13 +13,14 @@ import Fastify, { LogController, type FastifyInstance, type FastifyRequest } fro
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import {
-  API, AssetCheck, CHUNK_SIZE, PairRequest, SessionComplete, SessionCreate, SettingsUpdate, UploadCreate, UploadFinish,
+  AdminLogin, API, AssetCheck, CHUNK_SIZE, PairRequest, SessionComplete, SessionCreate, SettingsUpdate, UploadCreate, UploadFinish,
   type AssetCount, type AssetHeld, type ClientStatus, type Overview, type PairingInfo, type Settings, type UploadState, type VerifyReport,
 } from '../shared/schemas.ts';
+import { checkAdminPassword, createAdminSession, deleteAdminSession, hasAdminPassword, sessionCookie, sessionCookieHeader, validAdminSession } from './admin-auth.ts';
 import { loadSettings, saveSettings, validateDestination } from './config.ts';
 import { all, get, run, tx, type Db, type DeviceRow } from './db.ts';
 import { appendChunk, cancelUpload, createUpload, currentOffset, finishUpload, getUpload, recover, sessionSummary, type Ctx } from './engine.ts';
-import { hashToken, HttpError, isLocalNetworkAddress, isLoopback, newToken, Pairing } from './security.ts';
+import { FailureThrottle, hashToken, HttpError, isLocalNetworkAddress, isLoopback, newToken, Pairing } from './security.ts';
 import { verifyBackup } from './verify.ts';
 
 export const VERSION = '0.1.0';
@@ -89,6 +90,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(50);
   const pairing = new Pairing();
+  const loginThrottle = new FailureThrottle();
   const startedAt = Date.now();
   let restartRequired = false;
   let verifyRunning = false;
@@ -213,18 +215,29 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return device;
   }
 
-  /** The dashboard has no password: it is reachable only from this computer itself. */
-  function requireAdmin(req: FastifyRequest): void {
+  /** Loopback socket and loopback Host header: the dashboard on the server computer itself, no password. */
+  function isLocalAdmin(req: FastifyRequest): boolean {
     let hostname = '';
     try {
       hostname = new URL(`http://${req.headers.host}`).hostname;
     } catch {
-      // rejected below
+      // not local
     }
     const localHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-    if (!isLoopback(req.ip) || !localHost) {
-      throw new HttpError(403, 'admin_local_only', 'The dashboard is only available on the Windows computer itself.');
+    return isLoopback(req.ip) && localHost;
+  }
+
+  /**
+   * The dashboard works without a password on the server computer itself. Other devices on the home network
+   * (already enforced by the onRequest guard) need a session cookie, and only once a password has been set.
+   */
+  function requireAdmin(req: FastifyRequest): 'loopback' | 'session' {
+    if (isLocalAdmin(req)) return 'loopback';
+    if (hasAdminPassword(db)) {
+      if (validAdminSession(db, sessionCookie(req.headers.cookie))) return 'session';
+      throw new HttpError(401, 'admin_login_required', 'Enter the dashboard password to continue.');
     }
+    throw new HttpError(403, 'admin_local_only', 'The dashboard is only available on the computer running the backup app, unless a dashboard password has been set.');
   }
 
   app.setErrorHandler((err, _req, reply) => {
@@ -499,16 +512,38 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return { assetIds: [...(await heldAssetIds(device.id))] };
   });
 
-  // ---- admin API (this computer only) ------------------------------------
+  // ---- admin API (this computer, or LAN with the dashboard password) -----
   const lanUrl = () => (opts.lanIp ? `http://${opts.lanIp}:${boundPort}` : null);
 
+  app.post(`${API}/admin/login`, async (req, reply) => {
+    const { password } = AdminLogin.parse(req.body);
+    if (!hasAdminPassword(db)) throw new HttpError(403, 'admin_local_only', 'No dashboard password has been set, so the dashboard is only available on the computer running the backup app.');
+    loginThrottle.check(req.ip, 'Too many wrong passwords. Wait a few minutes and try again.');
+    if (!(await checkAdminPassword(db, password))) {
+      loginThrottle.fail(req.ip);
+      ctx.log('warn', 'admin_login_failed', `A wrong dashboard password was entered from ${req.ip}.`);
+      throw new HttpError(401, 'wrong_password', 'That password is not right.');
+    }
+    loginThrottle.succeed(req.ip);
+    const { token } = createAdminSession(db);
+    ctx.log('info', 'admin_login', `Dashboard login from ${req.ip}.`);
+    reply.header('set-cookie', sessionCookieHeader(token));
+    return { ok: true };
+  });
+
+  app.post(`${API}/admin/logout`, async (req, reply) => {
+    deleteAdminSession(db, sessionCookie(req.headers.cookie));
+    reply.header('set-cookie', sessionCookieHeader(null));
+    return { ok: true };
+  });
+
   app.get(`${API}/admin/overview`, async (req): Promise<Overview> => {
-    requireAdmin(req);
+    const adminAccess = requireAdmin(req);
     flushLogs();
     const count = (sql: string) => get<{ n: number }>(db, sql)!.n;
     const lastVerify = get<{ value: string }>(db, `SELECT value FROM settings WHERE key = 'lastVerify'`);
     return {
-      server: { lanUrl: lanUrl(), port: boundPort, startedAt, restartRequired, version: VERSION },
+      server: { lanUrl: lanUrl(), port: boundPort, startedAt, restartRequired, version: VERSION, adminAccess },
       settings,
       storage: {
         freeBytes: await ctx.freeBytes(settings.destination).catch(() => 0),

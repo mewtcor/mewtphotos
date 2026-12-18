@@ -13,7 +13,8 @@
     "dev:web": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "node --disable-warning=ExperimentalWarning server/verify-cli.ts"
+    "verify": "node --disable-warning=ExperimentalWarning server/verify-cli.ts",
+    "set-admin-password": "node --disable-warning=ExperimentalWarning server/set-admin-password.ts"
   },
   "dependencies": {
     "@fastify/static": "^10.1.6",

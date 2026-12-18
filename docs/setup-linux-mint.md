@@ -6,7 +6,8 @@ storing backups on the external 1 TB drive at `/mnt/external/Media/iphonePhotosB
 
 > **Port note:** Port `8787` on `mewtMini` is already used by `altkeeper`. Mewt Photos runs on
 > port **`8788`** (`http://192.168.4.20:8788` for the iPhone; `http://127.0.0.1:8788/dashboard`
-> for the loopback-only admin dashboard).
+> for the admin dashboard, or `http://192.168.4.20:8788/dashboard` from home devices once a dashboard
+> password is set — see section 2).
 
 ## 1. Docker Compose Deployment (Recommended — Matches `mewtplay-server` & `audiobookshelf`)
 
@@ -31,10 +32,33 @@ Run an on-demand full SHA-256 verification pass inside the container:
 docker exec mewtphotos-server npm run verify
 ```
 
-## 2. Accessing the Dashboard from Your Windows PC
+## 2. Accessing the Dashboard
 
-The admin dashboard and `/api/v1/admin/*` routes stay strictly bound to `127.0.0.1:8788` on `mewtMini`.
-Open it safely from Windows via SSH port forwarding:
+On `mewtMini` itself, **http://127.0.0.1:8788/dashboard** works with no password, as before.
+
+### From other devices on the home Wi-Fi (dashboard password)
+
+LAN access to the dashboard and `/api/v1/admin/*` is **off until you set a dashboard password**; until then
+other devices get `403 admin_local_only`. Set it inside the container (hidden prompt, asked twice; the password
+is never passed as an argument and is stored only as a salted scrypt hash in the database):
+
+```bash
+docker exec -it mewtphotos-server node --disable-warning=ExperimentalWarning server/set-admin-password.ts
+```
+
+Then open **http://192.168.4.20:8788/dashboard** from any device on the home network and log in. The session
+lasts 30 days (use **Log out** on the dashboard to end it early). Wrong passwords are throttled per device.
+
+Change the password by running the same command again; remove it (back to loopback-only) with:
+
+```bash
+docker exec -it mewtphotos-server node --disable-warning=ExperimentalWarning server/set-admin-password.ts --clear
+```
+
+Changing or clearing the password signs out every logged-in dashboard. No container restart is needed.
+Traffic is plain HTTP, so only use this on Wi-Fi you trust.
+
+### Without a password: SSH port forwarding
 
 ```powershell
 ssh -L 8788:127.0.0.1:8788 mewt@192.168.4.20
