@@ -16,6 +16,11 @@ export const PairRequest = z.object({
   deviceName: z.string().trim().min(1).max(80),
 });
 
+/** Dashboard login from another device on the home network (only once a password has been set). */
+export const AdminLogin = z.object({
+  password: z.string().min(1).max(1024),
+});
+
 export const SessionCreate = z.object({
   method: z.enum(['safari', 'shortcut', 'native']),
   selectedCount: z.number().int().min(0).max(1_000_000),
@@ -49,7 +54,12 @@ export const UploadCreate = z.object({
 export const UploadFinish = z.object({ sha256: sha256Hex.optional() });
 
 export const AssetCheck = z.object({
-  items: z.array(z.object({ assetId: z.string().max(200).optional(), sha256: sha256Hex.optional() })).max(5000),
+  items: z.array(z.object({
+    assetId: z.string().max(200).optional(),
+    sha256: sha256Hex.optional(),
+    /** True when the asset has a companion original (Live Photo video or RAW companion) that must also be stored. */
+    paired: z.boolean().optional(),
+  })).max(5000),
 });
 
 export const SettingsUpdate = z.object({
@@ -137,6 +147,8 @@ export interface Overview {
     startedAt: number;
     restartRequired: boolean;
     version: string;
+    /** How this dashboard got in: from the server itself, or with the dashboard password. */
+    adminAccess: 'loopback' | 'session';
   };
   settings: Settings;
   storage: { freeBytes: number; backupBytes: number };
@@ -174,4 +186,16 @@ export interface ClientStatus {
   maxFileBytes: number;
   /** Free bytes on the backup drive, so the app can stop before preparing a file that will not fit. */
   freeBytes: number;
+  /** Distinct verified files stored in the server archive. */
+  storedFiles?: number;
+  /** Total bytes stored in the server archive. */
+  storedBytes?: number;
+  /** True while a full-archive SHA-256 verification pass is running. */
+  verifyRunning?: boolean;
+  /** Epoch milliseconds when the last verification pass finished, or null if none yet. */
+  lastVerifyAt?: number | null;
+  /** True when POST /api/v1/files accepts native metadata query params (assetId, hidden, pairId, pairName, lastModified). */
+  oneShotMetadata?: boolean;
+  /** True when POST /api/v1/assets/check verifies both parts of paired assets when `paired: true` is sent. */
+  pairAssetCheck?: boolean;
 }

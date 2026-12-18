@@ -1,4 +1,4 @@
-# iPhone Photo Backup (PhotoSync)
+# iPhone Photo Backup (Mewt Photos)
 
 Back up photos and videos from an iPhone to a Windows 11 PC over your own Wi-Fi.
 No cloud, no account, no subscription. Nothing is ever deleted from the iPhone.
@@ -8,7 +8,22 @@ No cloud, no account, no subscription. Nothing is ever deleted from the iPhone.
 - **Priority:** integrity. A file is reported as backed up only after it has been written,
   re-read from disk, hashed with SHA-256, placed in the backup folder, and recorded.
 
-## Quick start
+## Everyday backups: the Mac mini (no laptop needed)
+
+The Mac mini (`mewtMini`, `192.168.4.20`) runs Mewt Photos 24/7 in Docker. It starts on its own after a
+reboot, so there is nothing to launch: open the **Mewt Photos** iPhone app and tap **Back up**.
+
+| | Mac mini (everyday) | Windows laptop (optional) |
+|---|---|---|
+| Server address in the app | `http://192.168.4.20:8788` | `http://<laptop IP>:8787` |
+| How it runs | Always on (Docker, `restart: unless-stopped`) | Only while `Start Backup.cmd` is open |
+| Backup folder | `/mnt/external/Media/iphonePhotosBackup` | `Pictures\iPhone Backup` |
+| Dashboard | `http://192.168.4.20:8788/dashboard` (password) or the **Photo Backup** tile on the mewtMini homepage | `http://127.0.0.1:8787/dashboard` |
+
+Each server keeps its own pairing. After you change the address in the app, pair once with **that** server's
+code. See [Mac mini setup](docs/setup-linux-mint.md#5-pointing-the-iphone-app-at-the-mac-mini).
+
+## Quick start (Windows laptop)
 
 1. Double-click **`Start Backup.cmd`** (or run `.\scripts\start-backup.ps1` in PowerShell).
    The first run installs dependencies into this folder and builds the web pages.
@@ -22,7 +37,7 @@ To stop, just close the dashboard tab (the app waits for any running backup) or 
 
 Next time: start the app, open the saved page on the iPhone (Share → Add to Home Screen), pick, done.
 
-Guides: [Windows setup](docs/setup-windows.md) · [Troubleshooting](docs/troubleshooting.md) ·
+Guides: [Windows setup](docs/setup-windows.md) · [Mac mini (Linux Mint) setup](docs/setup-linux-mint.md) · [Troubleshooting](docs/troubleshooting.md) ·
 [Apple Shortcut](docs/ios-shortcut.md) · [iPhone test checklist](docs/iphone-test-checklist.md) ·
 [API](docs/api.md) · [Native iOS roadmap](docs/ROADMAP_IOS_COMPANION.md) ·
 [Install the iPhone app](docs/ios-install.md) · [iOS build log](docs/ios-builds.md)
@@ -34,7 +49,7 @@ The native iPhone app is installed from Windows with AltStore and a free Apple I
 
 | Area | Status |
 |---|---|
-| Transfer engine, integrity, recovery, security rules | 49 automated tests (`npm test`), all passing |
+| Transfer engine, integrity, recovery, security rules | 77 automated tests (`npm test`), all passing |
 | Dashboard and phone page | Exercised in Chrome on the PC (pairing, chunked upload, skipping already-synced files, rejected type, verify) |
 | Launcher | Run on this PC, including the port-in-use message |
 | **Anything on a real iPhone** (Safari picker, HEIC/Live Photo behaviour, suspension, Shortcuts) | **Not tested.** Work through [docs/iphone-test-checklist.md](docs/iphone-test-checklist.md) |
@@ -70,7 +85,7 @@ iPhone (Safari / Shortcut)                Windows PC
   pick files ──HTTP on Wi-Fi──►  server/app.ts      routes, pairing, access rules
                                  server/engine.ts   receive → hash → dedupe → place → commit
                                  server/verify.ts   re-hash stored files on demand
-                                 SQLite database    %LOCALAPPDATA%\PhotoSync\photosync.db
+                                 SQLite database    %LOCALAPPDATA%\MewtPhotos\mewtphotos.db
                                  backup folder      Pictures\iPhone Backup\YYYY\MM\...
 ```
 
@@ -105,8 +120,8 @@ Same name, different content → `IMG_0001 (2).HEIC`. Existing files are never o
 | Own offset-based chunk protocol instead of tus | About 100 lines, fully under test, and lets finalization own hashing and placement. Semantics mirror tus (`Upload-Offset`), so a native client is straightforward. |
 | SHA-256 implemented in JS for the phone page | Safari disables `crypto.subtle` on `http://` pages, and it cannot hash a multi-GB file in pieces anyway. Verified against `node:crypto`. |
 | Plain HTTP, not HTTPS | A self-signed certificate must be manually trusted on iOS and breaks QR-scan simplicity. The trade-off: traffic and the device key are readable by others on the same Wi-Fi. Use a network you trust. |
-| Dashboard has no login; it answers only to `127.0.0.1` | It is reachable solely from the PC itself (loopback socket and loopback `Host` header). |
-| Database outside the backup folder (`%LOCALAPPDATA%\PhotoSync`) | The backup folder contains only your photos (plus `.incoming` during transfers) and can be changed without losing history. |
+| Dashboard has no login on the server computer itself; LAN access needs an optional password | On `127.0.0.1` (loopback socket and loopback `Host` header) nothing changes. Other home devices can use it only after the owner sets a dashboard password with `npm run set-admin-password`. |
+| Database outside the backup folder (`%LOCALAPPDATA%\MewtPhotos`) | The backup folder contains only your photos (plus `.incoming` during transfers) and can be changed without losing history. |
 | Server-Sent Events for live dashboard updates | One-way, built into browsers, no extra dependency. |
 | No Electron | The server exports `buildApp()`; a Tauri shell can later start it as a sidecar and load the same dashboard URL. |
 
@@ -118,11 +133,17 @@ Same name, different content → `IMG_0001 (2).HEIC`. Existing files are never o
   The iPhone receives a random 256-bit key; the PC stores only its SHA-256. Remove a device from the dashboard to revoke it.
 - Filenames are reduced to a safe single name; every write path is checked to be inside the backup folder.
 - Only photo/video file types are accepted; per-file size limit, optional total quota, minimum free space.
+- Dashboard: no password on the server computer itself (`127.0.0.1`). Other devices on the home network are
+  refused (`403`) unless a dashboard password has been set with `npm run set-admin-password` (hidden prompt,
+  never an argument; `-- --clear` removes it). The password is stored only as a salted scrypt hash. Logging in
+  sets an `HttpOnly`, `SameSite=Strict` session cookie (random 256-bit token, 30 days; the server keeps only its
+  SHA-256). Wrong passwords are throttled per address. Changing or clearing the password signs out every session.
 - Cross-origin browser requests are rejected, so a website you visit cannot drive the API.
-- Logs contain filenames and events, never keys, pairing codes, or file content.
+- Logs contain filenames and events, never keys, pairing codes, passwords, session tokens, or file content.
 - The app adds **no firewall rules**. Windows may ask once whether to allow Node.js; allow *Private* only.
 
-Known gaps, deliberately left: no HTTPS (above); anyone logged into the PC can open the dashboard;
+Known gaps, deliberately left: no HTTPS (above), so the dashboard password and session cookie cross the LAN
+unencrypted; anyone logged into the PC can open the dashboard;
 quota and free-space checks are made when an upload starts, so several simultaneous large uploads can
 overshoot slightly; the log file is not rotated.
 
@@ -132,9 +153,10 @@ overshoot slightly; the log file is not rotated.
 |---|---|
 | `Start Backup.cmd` / `scripts\start-backup.ps1 [-Port 8787] [-NoBrowser]` | Start the app |
 | `npm run verify` | Re-hash every stored file and check the database (exit code 1 on problems) |
+| `npm run set-admin-password` / `npm run set-admin-password -- --clear` | Set (hidden prompt) or remove the dashboard password for other devices on the home network |
 | `npm test` | Automated tests |
 | `npm run typecheck` | Strict TypeScript check |
 | `npm run build` | Rebuild the web pages after changing `web/` |
 
-Environment variables (optional): `PHOTOSYNC_PORT`, `PHOTOSYNC_HOST` (force a specific local address),
-`PHOTOSYNC_DATA_DIR` (database and log location).
+Environment variables (optional): `MEWTPHOTOS_PORT`, `MEWTPHOTOS_HOST` (force a specific local address),
+`MEWTPHOTOS_DATA_DIR` (database and log location).

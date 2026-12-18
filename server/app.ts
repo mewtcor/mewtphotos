@@ -1,9 +1,9 @@
-// HTTP layer: versioned JSON API for senders (/api/v1/...), loopback-only admin API for the
-// dashboard (/api/v1/admin/...), live events, and the built web UI.
+// HTTP layer: versioned JSON API for senders (/api/v1/...), admin API for the dashboard
+// (/api/v1/admin/...: loopback, or a password login from the LAN), live events, and the built web UI.
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { rm, stat, statfs } from 'node:fs/promises';
+import { rm, stat, statfs, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,13 +13,14 @@ import Fastify, { LogController, type FastifyInstance, type FastifyRequest } fro
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import {
-  API, AssetCheck, CHUNK_SIZE, PairRequest, SessionComplete, SessionCreate, SettingsUpdate, UploadCreate, UploadFinish,
+  AdminLogin, API, AssetCheck, CHUNK_SIZE, PairRequest, SessionComplete, SessionCreate, SettingsUpdate, UploadCreate, UploadFinish,
   type AssetCount, type AssetHeld, type ClientStatus, type Overview, type PairingInfo, type Settings, type UploadState, type VerifyReport,
 } from '../shared/schemas.ts';
+import { checkAdminPassword, createAdminSession, deleteAdminSession, hasAdminPassword, sessionCookie, sessionCookieHeader, validAdminSession } from './admin-auth.ts';
 import { loadSettings, saveSettings, validateDestination } from './config.ts';
-import { all, get, run, type Db, type DeviceRow } from './db.ts';
+import { all, get, run, tx, type Db, type DeviceRow } from './db.ts';
 import { appendChunk, cancelUpload, createUpload, currentOffset, finishUpload, getUpload, recover, sessionSummary, type Ctx } from './engine.ts';
-import { hashToken, HttpError, isLocalNetworkAddress, isLoopback, newToken, Pairing } from './security.ts';
+import { FailureThrottle, hashToken, HttpError, isLocalNetworkAddress, isLoopback, newToken, Pairing } from './security.ts';
 import { verifyBackup } from './verify.ts';
 
 export const VERSION = '0.1.0';
@@ -41,6 +42,8 @@ export interface AppOptions {
   lanIp: string | null;
   logFile?: string;
   webDir?: string;
+  /** Run as a headless 24/7 server: never auto-stop when dashboard tabs close. */
+  daemon?: boolean;
   /** Called when the app should shut itself down (dashboard closed, or Stop pressed). */
   onStopRequest?: (reason: string) => void;
   /** Test seam for disk-full behaviour. */
@@ -87,19 +90,59 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(50);
   const pairing = new Pairing();
+  const loginThrottle = new FailureThrottle();
   const startedAt = Date.now();
   let restartRequired = false;
   let verifyRunning = false;
   let lastDeviceActivity = 0;
   let dashboards = 0;
   let stopTimer: NodeJS.Timeout | undefined;
+  const pendingInfoLogs: Array<{ ts: number; level: 'info' | 'warn' | 'error'; code: string; message: string }> = [];
+  let logFlushTimer: NodeJS.Timeout | undefined;
+  let closing = false;
+
+  function flushLogs(): void {
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = undefined;
+    }
+    if (pendingInfoLogs.length === 0) return;
+    const batch = pendingInfoLogs.splice(0);
+    try {
+      tx(db, () => {
+        for (const entry of batch) {
+          run(db, 'INSERT INTO logs (ts, level, code, message) VALUES (?, ?, ?, ?)', entry.ts, entry.level, entry.code, entry.message);
+        }
+      });
+    } catch (err) {
+      // Ignore shutdown races where the caller closed the SQLite handle before the flush timer fired.
+      if ((err as { code?: string }).code !== 'ERR_INVALID_STATE') throw err;
+    }
+  }
 
   const ctx: Ctx = {
     db,
     settings: () => settings,
     log(level, code, message) {
-      run(db, 'INSERT INTO logs (ts, level, code, message) VALUES (?, ?, ?, ?)', Date.now(), level, code, message);
+      const ts = Date.now();
       app.log[level]({ code }, message);
+      if (closing) return;
+      if (level === 'info') {
+        pendingInfoLogs.push({ ts, level, code, message });
+        if (pendingInfoLogs.length >= 25) {
+          flushLogs();
+        } else if (!logFlushTimer) {
+          logFlushTimer = setTimeout(flushLogs, 500);
+          logFlushTimer.unref();
+        }
+      } else {
+        flushLogs();
+        try {
+          run(db, 'INSERT INTO logs (ts, level, code, message) VALUES (?, ?, ?, ?)', ts, level, code, message);
+        } catch (err) {
+          if ((err as { code?: string }).code !== 'ERR_INVALID_STATE') throw err;
+        }
+      }
       emitter.emit('event', 'change', null);
     },
     emit: (event, data) => void emitter.emit('event', event, data ?? null),
@@ -135,6 +178,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   speedTimer.unref();
   networkTimer.unref();
   app.addHook('onClose', async () => {
+    closing = true;
+    flushLogs();
     clearInterval(speedTimer);
     clearInterval(networkTimer);
     clearTimeout(stopTimer);
@@ -170,18 +215,29 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return device;
   }
 
-  /** The dashboard has no password: it is reachable only from this computer itself. */
-  function requireAdmin(req: FastifyRequest): void {
+  /** Loopback socket and loopback Host header: the dashboard on the server computer itself, no password. */
+  function isLocalAdmin(req: FastifyRequest): boolean {
     let hostname = '';
     try {
       hostname = new URL(`http://${req.headers.host}`).hostname;
     } catch {
-      // rejected below
+      // not local
     }
     const localHost = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-    if (!isLoopback(req.ip) || !localHost) {
-      throw new HttpError(403, 'admin_local_only', 'The dashboard is only available on the Windows computer itself.');
+    return isLoopback(req.ip) && localHost;
+  }
+
+  /**
+   * The dashboard works without a password on the server computer itself. Other devices on the home network
+   * (already enforced by the onRequest guard) need a session cookie, and only once a password has been set.
+   */
+  function requireAdmin(req: FastifyRequest): 'loopback' | 'session' {
+    if (isLocalAdmin(req)) return 'loopback';
+    if (hasAdminPassword(db)) {
+      if (validAdminSession(db, sessionCookie(req.headers.cookie))) return 'session';
+      throw new HttpError(401, 'admin_login_required', 'Enter the dashboard password to continue.');
     }
+    throw new HttpError(403, 'admin_local_only', 'The dashboard is only available on the computer running the backup app, unless a dashboard password has been set.');
   }
 
   app.setErrorHandler((err, _req, reply) => {
@@ -199,7 +255,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   app.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
 
   // ---- sender API --------------------------------------------------------
-  app.get(`${API}/health`, async () => ({ ok: true, name: 'photosync', apiVersion: 1 }));
+  app.get(`${API}/health`, async () => ({ ok: true, name: 'mewtphotos', apiVersion: 1 }));
 
   app.post(`${API}/pair`, async (req) => {
     const body = PairRequest.parse(req.body);
@@ -211,10 +267,54 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return { token, deviceId: id };
   });
 
+  function startVerify(): void {
+    if (verifyRunning) throw new HttpError(409, 'verify_running', 'A verification is already running.');
+    verifyRunning = true;
+    void verifyBackup(
+      db,
+      settings.destination,
+      (done, total) => ctx.emit('verify', { done, total }),
+      () => ctx.active.size > 0,
+    )
+      .then((report) => {
+        const bad = report.missing.length + report.corrupt.length + report.databaseProblems.length;
+        ctx.log(bad ? 'error' : 'info', 'verify_finished', bad
+          ? `Verification found problems: ${report.missing.length} missing, ${report.corrupt.length} corrupted, ${report.databaseProblems.length} database issue(s).`
+          : `Verification passed: all ${report.ok} stored files match their recorded SHA-256.`);
+      })
+      .catch((err: unknown) => ctx.log('error', 'verify_failed', `Verification could not finish: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => {
+        verifyRunning = false;
+        ctx.emit('change');
+      });
+  }
+
   app.get(`${API}/status`, async (req): Promise<ClientStatus> => {
     const device = requireDevice(req);
     const freeBytes = await ctx.freeBytes(settings.destination).catch(() => 0);
-    return { deviceName: device.name, serverName: os.hostname(), chunkSize: CHUNK_SIZE, concurrency: settings.concurrency, maxFileBytes: settings.maxFileBytes, freeBytes };
+    const stats = get<{ files: number; bytes: number }>(db, 'SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM files')!;
+    const lastVerifyRow = get<{ value: string }>(db, `SELECT value FROM settings WHERE key = 'lastVerify'`);
+    const lastVerifyAt = lastVerifyRow ? ((JSON.parse(lastVerifyRow.value) as VerifyReport).finishedAt ?? null) : null;
+    return {
+      deviceName: device.name,
+      serverName: os.hostname(),
+      chunkSize: CHUNK_SIZE,
+      concurrency: settings.concurrency,
+      maxFileBytes: settings.maxFileBytes,
+      freeBytes,
+      storedFiles: stats.files,
+      storedBytes: stats.bytes,
+      verifyRunning,
+      lastVerifyAt,
+      oneShotMetadata: true,
+      pairAssetCheck: true,
+    };
+  });
+
+  app.post(`${API}/verify`, async (req, reply) => {
+    requireDevice(req);
+    startVerify();
+    return reply.code(202).send({ started: true });
   });
 
   function ownSession(req: FastifyRequest, device: DeviceRow): string {
@@ -272,9 +372,18 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return { ok: true };
   });
 
-  // One request per file, for Apple Shortcuts and simple clients. Not resumable: a failed
-  // request must be sent again from the start.
-  const OneShotQuery = z.object({ filename: z.string().min(1).max(255), sessionId: z.uuid().optional(), sha256: UploadFinish.shape.sha256 });
+  // One request per file, for Apple Shortcuts and fast small-file uploads from the native app.
+  // Not resumable: a failed request is sent again from the start (large files use the 3-step PATCH flow).
+  const OneShotQuery = z.object({
+    filename: z.string().min(1).max(255),
+    sessionId: z.uuid().optional(),
+    sha256: UploadFinish.shape.sha256,
+    assetId: z.string().min(1).max(200).optional(),
+    hidden: z.enum(['0', '1', 'true', 'false']).optional(),
+    lastModified: z.coerce.number().int().optional(),
+    pairId: z.string().min(1).max(200).optional(),
+    pairName: z.string().min(1).max(255).optional(),
+  });
   app.post(`${API}/files`, async (req) => {
     const device = requireDevice(req);
     const query = OneShotQuery.parse(req.query);
@@ -290,9 +399,35 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
       run(db, 'UPDATE sessions SET selected_count = selected_count + 1 WHERE id = ?', sessionId);
     }
     const mimeType = String(req.headers['content-type'] ?? '').slice(0, 100);
-    const created = await createUpload(ctx, device, { sessionId, filename: query.filename, size: size.data, mimeType, sha256: query.sha256 });
-    if (created.status !== 'receiving') return created;
+    const created = await createUpload(ctx, device, {
+      sessionId,
+      filename: query.filename,
+      size: size.data,
+      mimeType,
+      sha256: query.sha256,
+      assetId: query.assetId,
+      hidden: query.hidden === '1' || query.hidden === 'true',
+      lastModified: query.lastModified,
+      pairId: query.pairId,
+      pairName: query.pairName,
+    });
+    if (created.status !== 'receiving') {
+      // Drain the unread request body so HTTP/1.1 keep-alive connections stay clean.
+      await new Promise<void>((resolve) => {
+        const stream = bodyStream(req);
+        if (stream.readableEnded || stream.destroyed) return resolve();
+        stream.once('end', resolve);
+        stream.once('close', resolve);
+        stream.once('error', () => resolve());
+        stream.resume();
+      });
+      return created;
+    }
     const upload = getUpload(ctx, created.uploadId, device.id);
+    if (created.offset > 0) {
+      // A prior partial resumable upload existed; one-shot sends from byte 0 so reset the temp file.
+      await writeFile(upload.temp_path, '');
+    }
     try {
       await appendChunk(ctx, upload, 0, bodyStream(req));
       return await finishUpload(ctx, upload, query.sha256);
@@ -327,20 +462,44 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   app.post(`${API}/assets/check`, async (req) => {
     const device = requireDevice(req);
     const { items } = AssetCheck.parse(req.body);
-    const known = await Promise.all(
-      items.map(async (item) => {
-        if (item.sha256 && (await storedOnDisk(item.sha256))) return true;
-        if (!item.assetId) return false;
-        const rows = all<{ sha256: string }>(
-          db,
-          `SELECT f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
-           WHERE u.device_id = ? AND u.asset_id = ? AND u.status IN ('verified', 'duplicate')`,
-          device.id, item.assetId,
-        );
-        for (const row of rows) if (await storedOnDisk(row.sha256)) return true;
-        return false;
-      }),
-    );
+    const known = new Array<boolean>(items.length);
+    const batchSize = 32;
+    for (let start = 0; start < items.length; start += batchSize) {
+      const slice = items.slice(start, start + batchSize);
+      const flags = await Promise.all(
+        slice.map(async (item) => {
+          if (item.sha256 && (await storedOnDisk(item.sha256))) return true;
+          if (!item.assetId) return false;
+          const rows = all<{ sha256: string }>(
+            db,
+            `SELECT f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
+             WHERE u.device_id = ? AND u.asset_id = ? AND u.status IN ('verified', 'duplicate')`,
+            device.id, item.assetId,
+          );
+          let mainStored = false;
+          for (const row of rows) {
+            if (await storedOnDisk(row.sha256)) {
+              mainStored = true;
+              break;
+            }
+          }
+          if (!mainStored) return false;
+          if (!item.paired) return true;
+          // Paired assets (Live Photos, RAW+JPEG) are only skipped when their companion part is also intact on disk.
+          const companionRows = all<{ sha256: string }>(
+            db,
+            `SELECT f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
+             WHERE u.device_id = ? AND u.pair_id = ? AND u.asset_id IS NULL AND u.status IN ('verified', 'duplicate')`,
+            device.id, item.assetId,
+          );
+          for (const row of companionRows) {
+            if (await storedOnDisk(row.sha256)) return true;
+          }
+          return false;
+        }),
+      );
+      for (let i = 0; i < flags.length; i++) known[start + i] = flags[i]!;
+    }
     return { known };
   });
 
@@ -372,15 +531,38 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return { assetIds: [...(await heldAssetIds(device.id))] };
   });
 
-  // ---- admin API (this computer only) ------------------------------------
+  // ---- admin API (this computer, or LAN with the dashboard password) -----
   const lanUrl = () => (opts.lanIp ? `http://${opts.lanIp}:${boundPort}` : null);
 
+  app.post(`${API}/admin/login`, async (req, reply) => {
+    const { password } = AdminLogin.parse(req.body);
+    if (!hasAdminPassword(db)) throw new HttpError(403, 'admin_local_only', 'No dashboard password has been set, so the dashboard is only available on the computer running the backup app.');
+    loginThrottle.check(req.ip, 'Too many wrong passwords. Wait a few minutes and try again.');
+    if (!(await checkAdminPassword(db, password))) {
+      loginThrottle.fail(req.ip);
+      ctx.log('warn', 'admin_login_failed', `A wrong dashboard password was entered from ${req.ip}.`);
+      throw new HttpError(401, 'wrong_password', 'That password is not right.');
+    }
+    loginThrottle.succeed(req.ip);
+    const { token } = createAdminSession(db);
+    ctx.log('info', 'admin_login', `Dashboard login from ${req.ip}.`);
+    reply.header('set-cookie', sessionCookieHeader(token));
+    return { ok: true };
+  });
+
+  app.post(`${API}/admin/logout`, async (req, reply) => {
+    deleteAdminSession(db, sessionCookie(req.headers.cookie));
+    reply.header('set-cookie', sessionCookieHeader(null));
+    return { ok: true };
+  });
+
   app.get(`${API}/admin/overview`, async (req): Promise<Overview> => {
-    requireAdmin(req);
+    const adminAccess = requireAdmin(req);
+    flushLogs();
     const count = (sql: string) => get<{ n: number }>(db, sql)!.n;
     const lastVerify = get<{ value: string }>(db, `SELECT value FROM settings WHERE key = 'lastVerify'`);
     return {
-      server: { lanUrl: lanUrl(), port: boundPort, startedAt, restartRequired, version: VERSION },
+      server: { lanUrl: lanUrl(), port: boundPort, startedAt, restartRequired, version: VERSION, adminAccess },
       settings,
       storage: {
         freeBytes: await ctx.freeBytes(settings.destination).catch(() => 0),
@@ -424,20 +606,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
 
   app.post(`${API}/admin/verify`, async (req, reply) => {
     requireAdmin(req);
-    if (verifyRunning) throw new HttpError(409, 'verify_running', 'A verification is already running.');
-    verifyRunning = true;
-    void verifyBackup(db, settings.destination, (done, total) => ctx.emit('verify', { done, total }))
-      .then((report) => {
-        const bad = report.missing.length + report.corrupt.length + report.databaseProblems.length;
-        ctx.log(bad ? 'error' : 'info', 'verify_finished', bad
-          ? `Verification found problems: ${report.missing.length} missing, ${report.corrupt.length} corrupted, ${report.databaseProblems.length} database issue(s).`
-          : `Verification passed: all ${report.ok} stored files match their recorded SHA-256.`);
-      })
-      .catch((err: unknown) => ctx.log('error', 'verify_failed', `Verification could not finish: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => {
-        verifyRunning = false;
-        ctx.emit('change');
-      });
+    startVerify();
     return reply.code(202).send({ started: true });
   });
 
@@ -452,7 +621,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   // any dashboard tab is open, a file is being written, or a phone was active moments ago.
   function stopIfDashboardGone(): void {
     clearTimeout(stopTimer);
-    if (dashboards > 0 || !settings.stopWithDashboard || !opts.onStopRequest) return;
+    if (opts.daemon || dashboards > 0 || !settings.stopWithDashboard || !opts.onStopRequest) return;
     const phoneBusy = ctx.active.size > 0 || verifyRunning || Date.now() - lastDeviceActivity < autoStop.deviceQuietMs;
     if (phoneBusy) {
       stopTimer = setTimeout(stopIfDashboardGone, autoStop.recheckMs);
