@@ -54,7 +54,12 @@ export const UploadCreate = z.object({
 export const UploadFinish = z.object({ sha256: sha256Hex.optional() });
 
 export const AssetCheck = z.object({
-  items: z.array(z.object({ assetId: z.string().max(200).optional(), sha256: sha256Hex.optional() })).max(5000),
+  items: z.array(z.object({
+    assetId: z.string().max(200).optional(),
+    sha256: sha256Hex.optional(),
+    /** True when the asset has a companion original (Live Photo video or RAW companion) that must also be stored. */
+    paired: z.boolean().optional(),
+  })).max(5000),
 });
 
 export const SettingsUpdate = z.object({
@@ -191,4 +196,6 @@ export interface ClientStatus {
   lastVerifyAt?: number | null;
   /** True when POST /api/v1/files accepts native metadata query params (assetId, hidden, pairId, pairName, lastModified). */
   oneShotMetadata?: boolean;
+  /** True when POST /api/v1/assets/check verifies both parts of paired assets when `paired: true` is sent. */
+  pairAssetCheck?: boolean;
 }

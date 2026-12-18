@@ -41,7 +41,7 @@ final class StreamUploader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         configuration.timeoutIntervalForRequest = 120
         // Large videos over Wi-Fi may legitimately take minutes; the stall watchdog enforces liveness.
         configuration.timeoutIntervalForResource = 0
-        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.httpMaximumConnectionsPerHost = 8
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)

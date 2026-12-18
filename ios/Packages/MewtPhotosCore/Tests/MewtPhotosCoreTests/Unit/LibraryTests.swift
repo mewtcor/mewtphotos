@@ -54,6 +54,17 @@ struct KnownAssetsTests {
         #expect(try await client.knownAssets(key: DeviceKey("tok"), assetIds: []).isEmpty)
         #expect(await fake.requests().isEmpty)
     }
+
+    @Test("paired identifiers include paired flag in request body")
+    func pairedFlag() async throws {
+        let fake = FakeTransport([.json(#"{"known":[true,false]}"#)])
+        let client = ServerClient(base: URL(string: "http://127.0.0.1:8787")!, transport: fake)
+        let known = try await client.knownAssets(key: DeviceKey("tok"), assetIds: ["A", "B"], paired: ["A"])
+        #expect(known == [true, false])
+        let body = try #require(await fake.requests().first?.body)
+        let text = String(decoding: body, as: UTF8.self)
+        #expect(text.contains(#""paired":true"#))
+    }
 }
 
 @Suite("PC count for this iPhone")

@@ -7,41 +7,34 @@ import Photos
 import CryptoKit
 import MewtPhotosCore
 
-/// Tracks the active PhotoKit data export request so `BackupModel.stop()` can cancel it immediately.
+/// Tracks active PhotoKit data export requests so `BackupModel.stop()` can cancel all of them immediately.
 private final class ActiveExportTracker: @unchecked Sendable {
     static let shared = ActiveExportTracker()
 
     private let lock = NSLock()
-    private var requestId: PHAssetResourceDataRequestID?
-    private var cancelHandler: (() -> Void)?
+    private var active: [PHAssetResourceDataRequestID: () -> Void] = [:]
 
     func register(id: PHAssetResourceDataRequestID, onCancel: @escaping () -> Void) {
         lock.lock()
-        requestId = id
-        cancelHandler = onCancel
+        active[id] = onCancel
         lock.unlock()
     }
 
     func clear(id: PHAssetResourceDataRequestID) {
         lock.lock()
-        if requestId == id {
-            requestId = nil
-            cancelHandler = nil
-        }
+        active.removeValue(forKey: id)
         lock.unlock()
     }
 
     func cancelActive() {
         lock.lock()
-        let id = requestId
-        let handler = cancelHandler
-        requestId = nil
-        cancelHandler = nil
+        let snapshot = active
+        active.removeAll()
         lock.unlock()
-        if let id {
+        for (id, handler) in snapshot {
             PHAssetResourceManager.default().cancelDataRequest(id)
+            handler()
         }
-        handler?()
     }
 }
 
@@ -309,25 +302,32 @@ final class BackupModel {
         // Clear any leftover tasks in the legacy background URLSession (e.g. stalled tasks from older builds).
         BackgroundUploader.shared.cancelAllTasks()
 
-        // Always refresh server status so capability flags (like oneShotMetadata) take effect immediately.
+        // Always refresh server status so capability flags (like oneShotMetadata and pairAssetCheck) take effect immediately.
         await pairing.refreshServerStatus()
         let useOneShot = pairing.serverStatus?.oneShotMetadata == true
+        let serverChecksPairs = pairing.serverStatus?.pairAssetCheck == true
 
         let (items, paired) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
         librarySnapshot = items
         libraryCounts = (items.count, items.filter(\.hidden).count)
         let flags: [Bool]
         do {
-            flags = try await connection.client.knownAssets(key: connection.key, assetIds: items.map(\.assetId))
+            flags = try await connection.client.knownAssets(
+                key: connection.key,
+                assetIds: items.map(\.assetId),
+                paired: serverChecksPairs ? paired : []
+            )
         } catch {
             stopMessage = "Could not check with the server. Make sure it is reachable, then try again."
             await log?.append(.error, code: "backup_check_failed", "knownAssets check failed: \(error.localizedDescription)")
             return
         }
         var known = Set<String>()
-        // A photo with a second original is not skipped on the strength of its first part. The export re-checks each
-        // part (the PC answers "already backed up" per file), so a missing companion is still sent.
-        for (item, held) in zip(items, flags) where held && !paired.contains(item.assetId) { known.insert(item.assetId) }
+        // Servers with `pairAssetCheck` verify both the main and companion files on disk before answering true.
+        // Older servers only check the main assetId, so paired items fall back to per-part re-checking there.
+        for (item, held) in zip(items, flags) where held && (serverChecksPairs || !paired.contains(item.assetId)) {
+            known.insert(item.assetId)
+        }
         let plan = BackupPlanner.plan(items, alreadyOnPC: known)
         let opened = RunRecord.open(existing: store.load(), plan: plan, at: Date())
         record = opened
@@ -418,7 +418,8 @@ final class BackupModel {
             pause: { seconds in
                 await self.cancellablePause(seconds: seconds)
             },
-            maxConcurrency: 3)
+            maxConcurrency: 6,
+            prepareConcurrency: 2)
         let result = await runner.run(opened, now: Date()) { saved in
             if saveThrottle.shouldSave(saved) {
                 try? store.save(saved)

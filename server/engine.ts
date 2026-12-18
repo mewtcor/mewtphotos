@@ -29,6 +29,35 @@ export interface Ctx {
 }
 
 const STALE_UPLOAD_MS = 7 * 24 * 60 * 60 * 1000;
+/** Per-server in-memory caches keyed by Ctx so tests and restarts start clean. */
+const streamedHashesByCtx = new WeakMap<Ctx, Map<string, string>>();
+const dirCacheByCtx = new WeakMap<Ctx, Map<string, { entries: Map<string, string>; ts: number }>>();
+const DIR_CACHE_TTL_MS = 15_000;
+
+function streamedHashes(ctx: Ctx): Map<string, string> {
+  let map = streamedHashesByCtx.get(ctx);
+  if (!map) {
+    map = new Map();
+    streamedHashesByCtx.set(ctx, map);
+  }
+  return map;
+}
+
+async function dirEntriesLower(ctx: Ctx, dir: string): Promise<Map<string, string>> {
+  let cache = dirCacheByCtx.get(ctx);
+  if (!cache) {
+    cache = new Map();
+    dirCacheByCtx.set(ctx, cache);
+  }
+  const now = Date.now();
+  const cached = cache.get(dir);
+  if (cached && now - cached.ts < DIR_CACHE_TTL_MS) return cached.entries;
+  const list = await readdir(dir).catch(() => [] as string[]);
+  const entries = new Map<string, string>();
+  for (const name of list) entries.set(name.toLowerCase(), name);
+  cache.set(dir, { entries, ts: now });
+  return entries;
+}
 /** A chunk that receives no bytes for this long is abandoned so the upload can be resumed. */
 export const timeouts = { chunkIdleMs: 60_000 };
 /** Test seam: lets a test fail the final move once, to prove the upload goes back to resumable (SRV-05). */
@@ -217,13 +246,19 @@ export async function appendChunk(ctx: Ctx, upload: UploadRow, offset: number, b
       throw new HttpError(409, 'offset_mismatch', 'Upload offset does not match the data on disk.', { offset: current });
     }
     let written = offset;
+    const hashes = streamedHashes(ctx);
+    hashes.delete(upload.id);
+    const hasher = offset === 0 ? createHash('sha256') : null;
     const counter = new Transform({
       transform(chunk: Buffer, _enc, done) {
         armIdleTimer();
         written += chunk.length;
         ctx.bytesIn += chunk.length;
         if (written > upload.size) done(new HttpError(413, 'too_much_data', 'More data was sent than the declared file size.'));
-        else done(null, chunk);
+        else {
+          hasher?.update(chunk);
+          done(null, chunk);
+        }
       },
     });
     const fail = (code: string) => counter.destroy(Object.assign(new Error(code), { code }));
@@ -241,7 +276,7 @@ export async function appendChunk(ctx: Ctx, upload: UploadRow, offset: number, b
     armIdleTimer();
     try {
       body.pipe(counter);
-      await pipeline(counter, createWriteStream(upload.temp_path, { flags: 'r+', start: offset }));
+      await pipeline(counter, createWriteStream(upload.temp_path, { flags: 'r+', start: offset, highWaterMark: 256 * 1024 }));
     } catch (err) {
       body.unpipe(counter);
       if (errorCode(err) === 'UPLOAD_TIMEOUT') body.destroy();
@@ -252,7 +287,11 @@ export async function appendChunk(ctx: Ctx, upload: UploadRow, offset: number, b
     if (now - upload.updated_at >= 5_000) {
       run(ctx.db, 'UPDATE uploads SET updated_at = ? WHERE id = ?', now, upload.id);
     }
-    return await currentOffset(upload);
+    const finalOffset = await currentOffset(upload);
+    if (hasher && written === upload.size && finalOffset === upload.size) {
+      hashes.set(upload.id, hasher.digest('hex'));
+    }
+    return finalOffset;
   } catch (err) {
     throw classify(ctx, upload.filename, err);
   } finally {
@@ -350,9 +389,8 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
 
   // Collision-safe name: never replace a different file; adopt an identical one.
   // Match case-insensitively even on Linux ext4 so backups stay portable across Windows/macOS/Linux.
-  const dirEntries = await readdir(dir).catch(() => [] as string[]);
-  const existingByLower = new Map<string, string>();
-  for (const name of dirEntries) existingByLower.set(name.toLowerCase(), name);
+  // Directory listings are cached briefly per folder and updated as files land; statOrNull still guards every candidate.
+  const existingByLower = await dirEntriesLower(ctx, dir);
 
   const { name: stem, ext } = path.parse(upload.filename);
   let target = '';
@@ -415,6 +453,8 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
     }
   }
   commitStored(ctx, upload, sha256, target, e2e, when.capturedAt, when.source);
+  const placedName = path.basename(target);
+  existingByLower.set(placedName.toLowerCase(), placedName);
   ctx.log('info', 'stored', `Stored and verified "${upload.filename}" at ${target}.`);
 }
 
@@ -433,7 +473,10 @@ export async function finishUpload(ctx: Ctx, upload: UploadRow, clientSha256: st
       throw new HttpError(409, 'incomplete', `Only ${offset} of ${upload.size} bytes have been received.`, { offset });
     }
     await syncFile(upload.temp_path);
-    const sha256 = await hashFile(upload.temp_path);
+    const hashes = streamedHashes(ctx);
+    const streamedSha = hashes.get(upload.id);
+    hashes.delete(upload.id);
+    const sha256 = streamedSha ?? (await hashFile(upload.temp_path));
     if (clientSha256 && clientSha256 !== sha256) {
       await rm(upload.temp_path, { force: true });
       markFailed(ctx, upload.id, 'hash_mismatch');
@@ -465,6 +508,7 @@ export async function finishUpload(ctx: Ctx, upload: UploadRow, clientSha256: st
 export async function cancelUpload(ctx: Ctx, upload: UploadRow): Promise<void> {
   if (upload.status !== 'receiving') return;
   if (ctx.active.has(upload.id)) throw new HttpError(409, 'upload_busy', 'This upload is being written; try again in a moment.');
+  streamedHashes(ctx).delete(upload.id);
   run(ctx.db, `UPDATE uploads SET status = 'cancelled', updated_at = ? WHERE id = ?`, Date.now(), upload.id);
   await rm(upload.temp_path, { force: true });
   ctx.emit('change');

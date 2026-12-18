@@ -32,6 +32,7 @@ public struct ServerStatus: Codable, Equatable, Sendable {
     public let verifyRunning: Bool?
     public let lastVerifyAt: Int64?
     public let oneShotMetadata: Bool?
+    public let pairAssetCheck: Bool?
 
     public init(
         deviceName: String,
@@ -44,7 +45,8 @@ public struct ServerStatus: Codable, Equatable, Sendable {
         storedBytes: Int64? = nil,
         verifyRunning: Bool? = nil,
         lastVerifyAt: Int64? = nil,
-        oneShotMetadata: Bool? = nil
+        oneShotMetadata: Bool? = nil,
+        pairAssetCheck: Bool? = nil
     ) {
         self.deviceName = deviceName
         self.serverName = serverName
@@ -57,6 +59,7 @@ public struct ServerStatus: Codable, Equatable, Sendable {
         self.verifyRunning = verifyRunning
         self.lastVerifyAt = lastVerifyAt
         self.oneShotMetadata = oneShotMetadata
+        self.pairAssetCheck = pairAssetCheck
     }
 }
 

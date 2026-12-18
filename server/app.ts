@@ -307,6 +307,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
       verifyRunning,
       lastVerifyAt,
       oneShotMetadata: true,
+      pairAssetCheck: true,
     };
   });
 
@@ -475,7 +476,25 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
              WHERE u.device_id = ? AND u.asset_id = ? AND u.status IN ('verified', 'duplicate')`,
             device.id, item.assetId,
           );
-          for (const row of rows) if (await storedOnDisk(row.sha256)) return true;
+          let mainStored = false;
+          for (const row of rows) {
+            if (await storedOnDisk(row.sha256)) {
+              mainStored = true;
+              break;
+            }
+          }
+          if (!mainStored) return false;
+          if (!item.paired) return true;
+          // Paired assets (Live Photos, RAW+JPEG) are only skipped when their companion part is also intact on disk.
+          const companionRows = all<{ sha256: string }>(
+            db,
+            `SELECT f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
+             WHERE u.device_id = ? AND u.pair_id = ? AND u.asset_id IS NULL AND u.status IN ('verified', 'duplicate')`,
+            device.id, item.assetId,
+          );
+          for (const row of companionRows) {
+            if (await storedOnDisk(row.sha256)) return true;
+          }
           return false;
         }),
       );

@@ -34,6 +34,7 @@ public enum LibraryAccess: Equatable, Sendable {
 
 struct AssetCheckItem: Encodable {
     let assetId: String
+    let paired: Bool?
 }
 
 struct AssetCheckBody: Encodable {
@@ -49,13 +50,15 @@ extension ServerClient {
     static let assetCheckBatch = 5000
 
     /// For each asset identifier, in the same order: whether the PC already holds that item. Batches the
-    /// identifiers to stay under the server's limit. Nothing is sent but the identifiers.
-    public func knownAssets(key: DeviceKey, assetIds: [String]) async throws -> [Bool] {
+    /// identifiers to stay under the server's limit. Nothing is sent but the identifiers (and whether an asset
+    /// is paired, so servers that support `pairAssetCheck` verify both parts are on disk).
+    public func knownAssets(key: DeviceKey, assetIds: [String], paired: Set<String> = []) async throws -> [Bool] {
         let json = ["Authorization": "Bearer \(key.revealForAuthorization())", "Content-Type": "application/json"]
         var known: [Bool] = []
         for start in stride(from: 0, to: assetIds.count, by: Self.assetCheckBatch) {
             let batch = assetIds[start..<min(start + Self.assetCheckBatch, assetIds.count)]
-            let body = try JSONEncoder().encode(AssetCheckBody(items: batch.map { AssetCheckItem(assetId: $0) }))
+            let items = batch.map { AssetCheckItem(assetId: $0, paired: paired.contains($0) ? true : nil) }
+            let body = try JSONEncoder().encode(AssetCheckBody(items: items))
             let reply = try decode(AssetCheckReply.self, from: try await perform("POST", "api/v1/assets/check", headers: json, body: body))
             guard reply.known.count == batch.count else {
                 throw ServerClientError.unexpectedResponse("The PC answered for a different number of items.")

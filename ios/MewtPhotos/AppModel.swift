@@ -25,7 +25,7 @@ struct AppEnvironment {
         // can take over a minute for large videos on an external disk (especially during verification).
         configuration.timeoutIntervalForRequest = 120
         configuration.timeoutIntervalForResource = 600
-        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.httpMaximumConnectionsPerHost = 8
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         let log = RunLog(directory: documents)

@@ -99,6 +99,9 @@ const MIGRATIONS: Array<(db: Db) => void> = [
     addColumn(db, 'uploads', 'pair_id', 'TEXT');
     addColumn(db, 'uploads', 'pair_name', 'TEXT');
   },
+  (db) => {
+    db.exec('CREATE INDEX IF NOT EXISTS uploads_pair ON uploads(device_id, pair_id)');
+  },
 ];
 
 function addColumn(db: Db, table: string, column: string, definition: string): void {

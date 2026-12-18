@@ -127,12 +127,13 @@ public struct BackupRunner: Sendable {
     private let pause: Pause
     private let retry: RetryPolicy
     private let maxConcurrency: Int
+    private let prepareConcurrency: Int
     private let largeFileThresholdBytes: Int64
     private let maxBufferedBytes: Int64
 
     public init(prepare: @escaping Prepare, send: @escaping Send, discard: @escaping Discard,
                 stopRequested: @escaping StopRequested, pause: @escaping Pause, retry: RetryPolicy = .standard,
-                maxConcurrency: Int = 1, largeFileThresholdBytes: Int64 = 16_000_000,
+                maxConcurrency: Int = 1, prepareConcurrency: Int = 1, largeFileThresholdBytes: Int64 = 16_000_000,
                 maxBufferedBytes: Int64 = 150_000_000) {
         self.prepare = prepare
         self.send = send
@@ -141,6 +142,7 @@ public struct BackupRunner: Sendable {
         self.pause = pause
         self.retry = retry
         self.maxConcurrency = max(1, maxConcurrency)
+        self.prepareConcurrency = max(1, prepareConcurrency)
         self.largeFileThresholdBytes = largeFileThresholdBytes
         self.maxBufferedBytes = maxBufferedBytes
     }
@@ -207,48 +209,56 @@ public struct BackupRunner: Sendable {
 
         let coordinator = PipelineCoordinator(
             maxConcurrency: maxConcurrency,
+            prepareConcurrency: prepareConcurrency,
             maxBufferedBytes: maxBufferedBytes,
             discard: discard
         )
         let box = RecordBox(record: start)
+        let indexCursor = IndexCursor(indices: pendingIndices)
         let entries = start.entries
         let runner = self
 
         await withTaskGroup(of: Void.self) { group in
-            // Producer: sequentially exports and hashes pending originals ahead of the network workers.
+            // Producers: export and hash pending originals ahead of the network workers.
             group.addTask {
-                for index in pendingIndices {
-                    if await runner.stopRequested() {
-                        await box.stop(message: nil)
-                        await coordinator.halt()
-                        break
-                    }
-                    guard await coordinator.waitToProduce() else { break }
-                    if await runner.stopRequested() {
-                        await box.stop(message: nil)
-                        await coordinator.halt()
-                        break
-                    }
-                    do {
-                        let prepared = try await runner.prepare(entries[index])
-                        await coordinator.enqueue(index: index, item: prepared)
-                    } catch is CancellationError {
-                        if await runner.stopRequested() {
-                            await box.stop(message: nil)
-                            await coordinator.halt()
-                            break
+                await withTaskGroup(of: Void.self) { producers in
+                    for _ in 0..<runner.prepareConcurrency {
+                        producers.addTask {
+                            while let index = await indexCursor.next() {
+                                if await runner.stopRequested() {
+                                    await box.stop(message: nil)
+                                    await coordinator.halt()
+                                    break
+                                }
+                                guard await coordinator.waitToProduce() else { break }
+                                if await runner.stopRequested() {
+                                    await box.stop(message: nil)
+                                    await coordinator.halt()
+                                    break
+                                }
+                                do {
+                                    let prepared = try await runner.prepare(entries[index])
+                                    await coordinator.enqueue(index: index, item: prepared)
+                                } catch is CancellationError {
+                                    if await runner.stopRequested() {
+                                        await box.stop(message: nil)
+                                        await coordinator.halt()
+                                        break
+                                    }
+                                    await box.record(.failed("Export was cancelled before finishing."), at: index, save: save)
+                                } catch ItemError.phoneFull {
+                                    await box.stop(message: Self.phoneFullMessage)
+                                    await coordinator.halt()
+                                    break
+                                } catch ItemError.unavailable(let reason) {
+                                    await box.record(.unavailable(reason), at: index, save: save)
+                                } catch ItemError.failed(let reason), ItemError.transient(let reason) {
+                                    await box.record(.failed(reason), at: index, save: save)
+                                } catch {
+                                    await box.record(.failed("Something unexpected went wrong with this item."), at: index, save: save)
+                                }
+                            }
                         }
-                        await box.record(.failed("Export was cancelled before finishing."), at: index, save: save)
-                    } catch ItemError.phoneFull {
-                        await box.stop(message: Self.phoneFullMessage)
-                        await coordinator.halt()
-                        break
-                    } catch ItemError.unavailable(let reason) {
-                        await box.record(.unavailable(reason), at: index, save: save)
-                    } catch ItemError.failed(let reason), ItemError.transient(let reason) {
-                        await box.record(.failed(reason), at: index, save: save)
-                    } catch {
-                        await box.record(.failed("Something unexpected went wrong with this item."), at: index, save: save)
                     }
                 }
                 await coordinator.markProducerDone()
@@ -375,8 +385,25 @@ private actor RecordBox {
     }
 }
 
+private actor IndexCursor {
+    private let indices: [Int]
+    private var position = 0
+
+    init(indices: [Int]) {
+        self.indices = indices
+    }
+
+    func next() -> Int? {
+        guard position < indices.count else { return nil }
+        let value = indices[position]
+        position += 1
+        return value
+    }
+}
+
 private actor PipelineCoordinator {
     private let maxConcurrency: Int
+    private let maxInFlight: Int
     private let maxBufferedBytes: Int64
     private let discard: BackupRunner.Discard
 
@@ -393,14 +420,15 @@ private actor PipelineCoordinator {
     private var consumerWaiters: [CheckedContinuation<(index: Int, item: PreparedItem)?, Never>] = []
     private var slotWaiters: [CheckedContinuation<Bool, Never>] = []
 
-    init(maxConcurrency: Int, maxBufferedBytes: Int64, discard: @escaping BackupRunner.Discard) {
+    init(maxConcurrency: Int, prepareConcurrency: Int, maxBufferedBytes: Int64, discard: @escaping BackupRunner.Discard) {
         self.maxConcurrency = maxConcurrency
+        self.maxInFlight = maxConcurrency + max(1, prepareConcurrency)
         self.maxBufferedBytes = maxBufferedBytes
         self.discard = discard
     }
 
     func waitToProduce() async -> Bool {
-        while !halted && (inFlightCount >= maxConcurrency + 1 || (inFlightCount > 0 && queuedBytes >= maxBufferedBytes)) {
+        while !halted && (inFlightCount >= maxInFlight || (inFlightCount > 0 && queuedBytes >= maxBufferedBytes)) {
             let canContinue = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
                 producerWaiters.append(c)
             }
@@ -510,7 +538,7 @@ private actor PipelineCoordinator {
         slotWaiters.removeAll()
         for w in sWaiters { w.resume(returning: !halted) }
 
-        if !producerWaiters.isEmpty && (halted || (inFlightCount < maxConcurrency + 1 && (inFlightCount == 0 || queuedBytes < maxBufferedBytes))) {
+        if !producerWaiters.isEmpty && (halted || (inFlightCount < maxInFlight && (inFlightCount == 0 || queuedBytes < maxBufferedBytes))) {
             let pWaiters = producerWaiters
             producerWaiters.removeAll()
             for w in pWaiters { w.resume(returning: !halted) }
