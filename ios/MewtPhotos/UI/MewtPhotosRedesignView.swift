@@ -1,4 +1,4 @@
-// Obsidian Glass Bento 3-tab shell (Backup, Library, Server) with floating glass dock.
+// 3-tab shell (Backup, Library, Server) with floating glass dock & Obsidian/Boreal themes.
 // Pure SwiftUI/UIKit; must never import Photos or PhotosUI (enforced by ci.yml).
 import SwiftUI
 import UIKit
@@ -7,6 +7,7 @@ import UIKit
 
 public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, ScannerContent: View, DiagnosticsContent: View>: View {
     @ObservedObject private var dataSource: DataSource
+    @AppStorage("mewt.ui.theme") private var themeRaw: String = MewtTheme.obsidian.rawValue
     @AppStorage("mewt.ui.accent") private var accentRaw: String = MewtAccent.cyan.rawValue
     @Environment(\.scenePhase) private var scenePhase
 
@@ -20,8 +21,16 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
     private let scannerBuilder: (@escaping (String) -> Void) -> ScannerContent
     private let diagnosticsBuilder: () -> DiagnosticsContent
 
+    private var activeTheme: MewtTheme {
+        MewtTheme(rawValue: themeRaw) ?? .obsidian
+    }
+
     private var accent: MewtAccent {
         MewtAccent(rawValue: accentRaw) ?? .cyan
+    }
+
+    private var palette: MewtThemePalette {
+        activeTheme.palette(accent: accent)
     }
 
     public init(
@@ -67,7 +76,9 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
                     case .server:
                         ServerBentoTab(
                             dataSource: dataSource,
+                            themeRaw: $themeRaw,
                             accentRaw: $accentRaw,
+                            activeTheme: activeTheme,
                             accent: accent,
                             onOpenQR: { showingQRScanner = true },
                             onOpenDiagnostics: { showingDiagnostics = true }
@@ -82,7 +93,8 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
 
             FloatingGlassDock(selectedTab: $selectedTab, accent: accent)
         }
-        .preferredColorScheme(.dark)
+        .environment(\.mewtTheme, palette)
+        .preferredColorScheme(activeTheme.colorScheme)
         .onChange(of: dataSource.alerts) { _, alerts in
             if !alerts.isEmpty { hasUnreadAlerts = true }
         }
@@ -96,6 +108,8 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
         }
         .sheet(isPresented: $showingAlerts) {
             AlertsSheetView(alerts: dataSource.alerts, accent: accent)
+                .environment(\.mewtTheme, palette)
+                .preferredColorScheme(activeTheme.colorScheme)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
@@ -113,7 +127,8 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
                     }
                 }
             }
-            .preferredColorScheme(.dark)
+            .environment(\.mewtTheme, palette)
+            .preferredColorScheme(activeTheme.colorScheme)
         }
         .sheet(isPresented: $showingDiagnostics) {
             NavigationStack {
@@ -126,7 +141,8 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
                         }
                     }
             }
-            .preferredColorScheme(.dark)
+            .environment(\.mewtTheme, palette)
+            .preferredColorScheme(activeTheme.colorScheme)
         }
     }
 }
@@ -141,18 +157,28 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     let onOpenAlerts: () -> Void
     let onOpenQR: () -> Void
     let onSelectTab: (MewtTab) -> Void
+    @Environment(\.mewtTheme) private var theme
+
+    private var coverageKnownAndReady: Bool {
+        dataSource.isPaired && dataSource.photoAccessState.isFull && dataSource.coverageKnown
+    }
 
     private var remainingCount: Int {
-        guard dataSource.isPaired, dataSource.photoAccessState.isFull, dataSource.coverageKnown else {
+        guard coverageKnownAndReady else {
             return dataSource.totalLibraryCount
         }
         return max(0, dataSource.totalLibraryCount - dataSource.backedUpCount)
     }
 
-    private var coverageProgress: Double {
-        guard dataSource.isPaired, dataSource.photoAccessState.isFull, dataSource.coverageKnown,
-              dataSource.totalLibraryCount > 0 else { return 0 }
-        return Double(dataSource.backedUpCount) / Double(dataSource.totalLibraryCount)
+    private var heroBorderTint: Color? {
+        guard coverageKnownAndReady, !dataSource.isBackingUp else { return nil }
+        if dataSource.failedCount > 0 {
+            return theme.err.opacity(theme.isLight ? 0.40 : 0.30)
+        }
+        if remainingCount > 0 {
+            return theme.warn.opacity(theme.isLight ? 0.42 : 0.28)
+        }
+        return nil
     }
 
     private var coverageSubtitle: String {
@@ -165,8 +191,15 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
         if !dataSource.coverageKnown {
             return dataSource.isRecounting ? "Checking coverage with \(dataSource.serverName)…" : "Tap Recount to check what is on \(dataSource.serverName)"
         }
-        if remainingCount == 0 {
+        if remainingCount == 0 && dataSource.failedCount == 0 {
             return "Coverage verified: every library item is on \(dataSource.serverName)"
+        }
+        if dataSource.failedCount > 0 && !dataSource.isBackingUp {
+            let pendingOnly = max(0, remainingCount - dataSource.failedCount)
+            if pendingOnly > 0 {
+                return "\(dataSource.failedCount) failed, \(pendingOnly) waiting to sync to \(dataSource.serverName)"
+            }
+            return "\(dataSource.failedCount) item\(dataSource.failedCount == 1 ? "" : "s") failed to sync to \(dataSource.serverName)"
         }
         return "\(remainingCount) original\(remainingCount == 1 ? "" : "s") not on \(dataSource.serverName)"
     }
@@ -178,10 +211,10 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Local Wi-Fi Archive")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(ObsidianPalette.textSecondary)
+                        .foregroundStyle(theme.textSecondary)
                     Text("Mewt Photos")
                         .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(ObsidianPalette.textPrimary)
+                        .foregroundStyle(theme.textPrimary)
                 }
 
                 Spacer()
@@ -189,7 +222,7 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 Button { onSelectTab(.server) } label: {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(dataSource.isPaired ? ObsidianPalette.ok : ObsidianPalette.warn)
+                            .fill(dataSource.isPaired ? theme.okDot : theme.warnDot)
                             .frame(width: 6, height: 6)
                         Text(dataSource.isPaired ? dataSource.serverName : "Unpaired")
                             .font(.system(size: 12, weight: .medium))
@@ -198,12 +231,12 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     .padding(.horizontal, 11)
                     .padding(.vertical, 7)
                     .frame(minHeight: 34)
-                    .foregroundStyle(dataSource.isPaired ? ObsidianPalette.ok : ObsidianPalette.warn)
+                    .foregroundStyle(dataSource.isPaired ? theme.ok : theme.warn)
                     .background(
                         Capsule()
-                            .fill(dataSource.isPaired ? ObsidianPalette.okSoft : ObsidianPalette.warnSoft)
+                            .fill(dataSource.isPaired ? theme.okSoft : theme.warnSoft)
                     )
-                    .overlay(Capsule().stroke(Color.white.opacity(0.06), lineWidth: 1))
+                    .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
 
@@ -211,16 +244,16 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "bell")
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(ObsidianPalette.textSecondary)
+                            .foregroundStyle(theme.textSecondary)
                             .frame(width: 38, height: 38)
-                            .background(Circle().fill(ObsidianPalette.surface))
-                            .overlay(Circle().stroke(ObsidianPalette.border, lineWidth: 1))
+                            .background(Circle().fill(theme.surface))
+                            .overlay(Circle().stroke(theme.border, lineWidth: 1))
 
                         if hasUnreadAlerts && !dataSource.alerts.isEmpty {
                             Circle()
-                                .fill(accent.color)
+                                .fill(theme.accentColor)
                                 .frame(width: 7, height: 7)
-                                .shadow(color: accent.color, radius: 5)
+                                .shadow(color: theme.accentColor, radius: 5)
                                 .offset(x: -6, y: 6)
                         }
                     }
@@ -244,56 +277,31 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 AlertBannerCard(title: "Backup notice", detail: warning, isError: true)
             }
 
-            // 2. Hero Metric Bento Card
-            GlassCard(activeGlow: accent.glow) {
+            // 2. Hero Metric Bento Card (Option A: Segmented Status Bar)
+            GlassCard(activeGlow: theme.accentGlow, borderTint: heroBorderTint) {
                 VStack(spacing: 14) {
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("LIBRARY COVERAGE")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .tracking(0.8)
-                                .foregroundStyle(ObsidianPalette.textMuted)
-
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(dataSource.isPaired && dataSource.coverageKnown && dataSource.photoAccessState.isFull
-                                     ? "\(dataSource.backedUpCount)"
-                                     : "—")
-                                    .font(.system(size: 28, weight: .bold, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(ObsidianPalette.textPrimary)
-                                Text("/ \(dataSource.totalLibraryCount)")
-                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(ObsidianPalette.textMuted)
-                            }
-
-                            Text(coverageSubtitle)
-                                .font(.system(size: 12))
-                                .foregroundStyle(ObsidianPalette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        RadialCoverageRing(
-                            progress: coverageProgress,
-                            accent: accent,
-                            known: dataSource.isPaired && dataSource.coverageKnown && dataSource.photoAccessState.isFull
-                        )
-                    }
+                    CoverageStatusHero(
+                        backedUpCount: dataSource.backedUpCount,
+                        totalCount: dataSource.totalLibraryCount,
+                        failedCount: dataSource.failedCount,
+                        known: coverageKnownAndReady,
+                        isBackingUp: dataSource.isBackingUp,
+                        isRecounting: dataSource.isRecounting,
+                        subtitle: coverageSubtitle
+                    )
 
                     if dataSource.isBackingUp {
                         VStack(spacing: 8) {
                             HStack {
                                 Text(dataSource.activeFileName.isEmpty ? "Preparing next original…" : dataSource.activeFileName)
                                     .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(ObsidianPalette.textPrimary)
+                                    .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(String(format: "%.1f MB/s", dataSource.transferSpeedMBps))
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                     .monospacedDigit()
-                                    .foregroundStyle(accent.color)
+                                    .foregroundStyle(theme.accentColor)
                             }
 
                             TransferSparkline(samples: dataSource.speedSamples, accent: accent)
@@ -301,28 +309,28 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             HStack {
                                 Text(dataSource.activeItemProgressText ?? "Resumable stream · SHA-256 disk verify")
                                     .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(ObsidianPalette.textMuted)
+                                    .foregroundStyle(theme.textMuted)
                                     .lineLimit(1)
                                 Spacer()
                                 Text("\(Int((dataSource.activeFileProgress * 100).rounded()))%")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .monospacedDigit()
-                                    .foregroundStyle(ObsidianPalette.textSecondary)
+                                    .foregroundStyle(theme.textSecondary)
                             }
 
                             Text("Keep this screen open. Your iPhone stays awake while the backup runs.")
                                 .font(.system(size: 11))
-                                .foregroundStyle(ObsidianPalette.textSecondary)
+                                .foregroundStyle(theme.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(12)
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Color.white.opacity(0.03))
+                                .fill(theme.surfaceInner)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(ObsidianPalette.border, lineWidth: 1)
+                                .stroke(theme.border, lineWidth: 1)
                         )
                     } else {
                         HStack(spacing: 10) {
@@ -330,13 +338,13 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                 label: "Server Archive",
                                 value: dataSource.serverArchiveSizeText,
                                 subtitle: dataSource.serverVerifiedCountText,
-                                subtitleColor: ObsidianPalette.ok
+                                subtitleColor: theme.ok
                             )
                             MiniBentoTile(
                                 label: "Server Disk Free",
                                 value: dataSource.serverFreeSpaceText,
                                 subtitle: "\(dataSource.hiddenCount) hidden items",
-                                subtitleColor: ObsidianPalette.textMuted
+                                subtitleColor: theme.textMuted
                             )
                         }
                     }
@@ -344,7 +352,7 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     if let onServerOnly = dataSource.onServerOnlyCount, onServerOnly > 0 {
                         Text("On \(dataSource.serverName) but no longer on this iPhone: \(onServerOnly) (kept on purpose).")
                             .font(.system(size: 11))
-                            .foregroundStyle(ObsidianPalette.textMuted)
+                            .foregroundStyle(theme.textMuted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -357,7 +365,8 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     systemImage: dataSource.isBackingUp ? "stop.fill" : "arrow.up.circle.fill",
                     accent: accent,
                     isPrimary: true,
-                    isDisabled: !dataSource.isPaired || !dataSource.photoAccessState.isFull
+                    isDisabled: !dataSource.isPaired || !dataSource.photoAccessState.isFull,
+                    badgeCount: (!dataSource.isBackingUp && coverageKnownAndReady) ? remainingCount : 0
                 ) {
                     if dataSource.isBackingUp {
                         dataSource.stopBackup()
@@ -402,24 +411,24 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.clockwise.circle.fill")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(ObsidianPalette.err)
+                            .foregroundStyle(theme.err)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Retry \(dataSource.failedCount) failed item\(dataSource.failedCount == 1 ? "" : "s")")
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                             Text("Unavailable items stay untouched; failed transfers resume cleanly.")
                                 .font(.system(size: 11))
-                                .foregroundStyle(ObsidianPalette.textSecondary)
+                                .foregroundStyle(theme.textSecondary)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ObsidianPalette.err)
+                            .foregroundStyle(theme.err)
                     }
                     .padding(14)
                     .frame(minHeight: 50)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ObsidianPalette.errSoft))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(ObsidianPalette.err.opacity(0.28), lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(theme.errSoft))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(theme.err.opacity(0.28), lineWidth: 1))
                 }
                 .buttonStyle(ScalePressButtonStyle())
             }
@@ -432,17 +441,17 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             Text("LAST RUN SUMMARY")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .tracking(0.8)
-                                .foregroundStyle(ObsidianPalette.textMuted)
+                                .foregroundStyle(theme.textMuted)
                             Spacer()
                             Text(summary.finished ? "Finished · \(summary.considered) checked" : "Unfinished · Back up continues it")
                                 .font(.system(size: 11))
-                                .foregroundStyle(summary.finished ? ObsidianPalette.textMuted : ObsidianPalette.warn)
+                                .foregroundStyle(summary.finished ? theme.textMuted : theme.warn)
                         }
                         HStack(spacing: 8) {
-                            RunCountPill(label: "On server", value: summary.alreadyOnServer, color: ObsidianPalette.textPrimary)
-                            RunCountPill(label: "Verified", value: summary.verified, color: ObsidianPalette.ok)
-                            RunCountPill(label: "Failed", value: summary.failed, color: summary.failed > 0 ? ObsidianPalette.err : ObsidianPalette.textMuted)
-                            RunCountPill(label: "Unavail.", value: summary.unavailable, color: summary.unavailable > 0 ? ObsidianPalette.warn : ObsidianPalette.textMuted)
+                            RunCountPill(label: "On server", value: summary.alreadyOnServer, color: theme.textPrimary)
+                            RunCountPill(label: "Verified", value: summary.verified, color: theme.ok)
+                            RunCountPill(label: "Failed", value: summary.failed, color: summary.failed > 0 ? theme.err : theme.textMuted)
+                            RunCountPill(label: "Unavail.", value: summary.unavailable, color: summary.unavailable > 0 ? theme.warn : theme.textMuted)
                         }
                     }
                 }
@@ -454,26 +463,26 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     HStack {
                         Text("Recent & Pending Files")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(ObsidianPalette.textPrimary)
+                            .foregroundStyle(theme.textPrimary)
                         Spacer()
                         Button { onSelectTab(.library) } label: {
                             Text("View all \(dataSource.totalLibraryCount)")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(accent.color)
+                                .foregroundStyle(theme.accentColor)
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
 
-                    Divider().overlay(ObsidianPalette.border)
+                    Divider().overlay(theme.border)
 
                     if dataSource.mediaItems.isEmpty {
                         Text(dataSource.photoAccessState.isFull
                              ? "Tap Recount to inspect items in your photo library."
                              : "Grant full photo access to list items.")
                             .font(.system(size: 12.5))
-                            .foregroundStyle(ObsidianPalette.textMuted)
+                            .foregroundStyle(theme.textMuted)
                             .frame(maxWidth: .infinity)
                             .padding(20)
                     } else {
@@ -495,7 +504,7 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             )
 
                             if idx < previewItems.count - 1 {
-                                Divider().overlay(ObsidianPalette.border)
+                                Divider().overlay(theme.border)
                             }
                         }
                     }
@@ -504,7 +513,7 @@ private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
             Text("\(dataSource.editsNoticeText) Nothing is ever deleted from your iPhone.")
                 .font(.system(size: 11))
-                .foregroundStyle(ObsidianPalette.textMuted)
+                .foregroundStyle(theme.textMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
         }
@@ -515,6 +524,7 @@ private struct RunCountPill: View {
     let label: String
     let value: Int
     let color: Color
+    @Environment(\.mewtTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -524,14 +534,14 @@ private struct RunCountPill: View {
                 .foregroundStyle(color)
             Text(label)
                 .font(.system(size: 10))
-                .foregroundStyle(ObsidianPalette.textMuted)
+                .foregroundStyle(theme.textMuted)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(ObsidianPalette.border, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(theme.surfaceInner))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(theme.border, lineWidth: 1))
     }
 }
 
@@ -540,16 +550,17 @@ private struct MiniBentoTile: View {
     let value: String
     let subtitle: String
     let subtitleColor: Color
+    @Environment(\.mewtTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(.system(size: 10.5))
-                .foregroundStyle(ObsidianPalette.textMuted)
+                .foregroundStyle(theme.textMuted)
             Text(value)
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
-                .foregroundStyle(ObsidianPalette.textPrimary)
+                .foregroundStyle(theme.textPrimary)
             Text(subtitle)
                 .font(.system(size: 10.5))
                 .foregroundStyle(subtitleColor)
@@ -559,11 +570,11 @@ private struct MiniBentoTile: View {
         .padding(11)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.03))
+                .fill(theme.surfaceInner)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(ObsidianPalette.border, lineWidth: 1)
+                .stroke(theme.border, lineWidth: 1)
         )
     }
 }
@@ -577,22 +588,23 @@ private struct ExpandableMediaRow: View {
     let canRetry: Bool
     let onTap: () -> Void
     let onRetry: () -> Void
+    @Environment(\.mewtTheme) private var theme
 
     private var statusForeground: Color {
         switch item.status {
-        case .verified: return ObsidianPalette.ok
-        case .failed: return ObsidianPalette.err
-        case .pending: return ObsidianPalette.warn
-        case .unavailable: return ObsidianPalette.textSecondary
+        case .verified: return theme.ok
+        case .failed: return theme.err
+        case .pending: return theme.warn
+        case .unavailable: return theme.textSecondary
         }
     }
 
     private var statusBackground: Color {
         switch item.status {
-        case .verified: return ObsidianPalette.okSoft
-        case .failed: return ObsidianPalette.errSoft
-        case .pending: return ObsidianPalette.warnSoft
-        case .unavailable: return Color.white.opacity(0.08)
+        case .verified: return theme.okSoft
+        case .failed: return theme.errSoft
+        case .pending: return theme.warnSoft
+        case .unavailable: return theme.surfaceControl
         }
     }
 
@@ -602,18 +614,18 @@ private struct ExpandableMediaRow: View {
                 HStack(spacing: 10) {
                     Text(item.fileExtension)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ObsidianPalette.textSecondary)
+                        .foregroundStyle(theme.textSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.white.opacity(0.06))
+                                .fill(theme.surfaceControl)
                         )
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.filename)
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundStyle(ObsidianPalette.textPrimary)
+                            .foregroundStyle(theme.textPrimary)
                             .lineLimit(1)
                         HStack(spacing: 5) {
                             Text(item.sizeText)
@@ -624,7 +636,7 @@ private struct ExpandableMediaRow: View {
                                     .font(.system(size: 11))
                             }
                         }
-                        .foregroundStyle(ObsidianPalette.textMuted)
+                        .foregroundStyle(theme.textMuted)
                     }
 
                     Spacer(minLength: 6)
@@ -638,7 +650,7 @@ private struct ExpandableMediaRow: View {
 
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(ObsidianPalette.textMuted)
+                        .foregroundStyle(theme.textMuted)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
                 }
                 .padding(.horizontal, 14)
@@ -653,39 +665,39 @@ private struct ExpandableMediaRow: View {
                     HStack {
                         Text("PHAssetResources")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(ObsidianPalette.textMuted)
+                            .foregroundStyle(theme.textMuted)
                         Spacer()
                         Text("\(item.resourceParts.count) part\(item.resourceParts.count == 1 ? "" : "s")")
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(ObsidianPalette.textSecondary)
+                            .foregroundStyle(theme.textSecondary)
                     }
 
                     ForEach(item.resourceParts, id: \.self) { part in
                         Text(part)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(ObsidianPalette.textPrimary)
+                            .foregroundStyle(theme.textPrimary)
                     }
 
-                    Divider().overlay(ObsidianPalette.border)
+                    Divider().overlay(theme.border)
 
                     HStack(alignment: .top) {
                         Text(item.destinationSummary)
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(ObsidianPalette.textMuted)
+                            .foregroundStyle(theme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Text(item.shaSummary)
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(accent.color)
+                            .foregroundStyle(theme.accentColor)
                     }
 
                     if canRetry {
                         Button(action: onRetry) {
                             Label("Retry this item", systemImage: "arrow.clockwise")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(accent.foreground)
+                                .foregroundStyle(theme.ctaForeground)
                                 .frame(maxWidth: .infinity, minHeight: 40)
-                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accent.color))
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.ctaFill))
                         }
                         .buttonStyle(ScalePressButtonStyle())
                         .padding(.top, 4)
@@ -694,11 +706,11 @@ private struct ExpandableMediaRow: View {
                 .padding(10)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white.opacity(0.03))
+                        .fill(theme.surfaceInner)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(ObsidianPalette.border, lineWidth: 1)
+                        .stroke(theme.border, lineWidth: 1)
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
@@ -714,6 +726,7 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     @ObservedObject var dataSource: DataSource
     let accent: MewtAccent
     @Binding var expandedItemID: String?
+    @Environment(\.mewtTheme) private var theme
 
     @State private var searchText: String = ""
     @State private var filter: LibraryFilter = .pending
@@ -745,21 +758,21 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(dataSource.photoAccessState.isFull ? "Full library access granted" : "Photo access required")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(dataSource.photoAccessState.isFull ? ObsidianPalette.ok : ObsidianPalette.warn)
+                        .foregroundStyle(dataSource.photoAccessState.isFull ? theme.ok : theme.warn)
                     Text("Library")
                         .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(ObsidianPalette.textPrimary)
+                        .foregroundStyle(theme.textPrimary)
                 }
                 Spacer()
                 Button { dataSource.recountLibrary() } label: {
                     Label(dataSource.isRecounting ? "Checking" : "Recount", systemImage: "arrow.clockwise")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ObsidianPalette.textSecondary)
+                        .foregroundStyle(theme.textSecondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .frame(minHeight: 38)
-                        .background(Capsule().fill(ObsidianPalette.surface))
-                        .overlay(Capsule().stroke(ObsidianPalette.border, lineWidth: 1))
+                        .background(Capsule().fill(theme.surface))
+                        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .disabled(dataSource.isRecounting || dataSource.isBackingUp)
@@ -778,17 +791,17 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13))
-                    .foregroundStyle(ObsidianPalette.textMuted)
+                    .foregroundStyle(theme.textMuted)
                 TextField("File name, e.g. IMG_4303", text: $searchText)
                     .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(ObsidianPalette.textPrimary)
+                    .foregroundStyle(theme.textPrimary)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 15))
-                            .foregroundStyle(ObsidianPalette.textMuted)
+                            .foregroundStyle(theme.textMuted)
                     }
                     .buttonStyle(.plain)
                 }
@@ -797,11 +810,11 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.05))
+                    .fill(theme.isLight ? theme.cardFill : theme.surfaceControl)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(ObsidianPalette.border, lineWidth: 1)
+                    .stroke(theme.border, lineWidth: 1)
             )
 
             // Filter Pills
@@ -813,11 +826,17 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     } label: {
                         Text(option.rawValue)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? ObsidianPalette.textPrimary : ObsidianPalette.textMuted)
+                            .foregroundStyle(isSelected ? theme.textPrimary : theme.textMuted)
                             .frame(maxWidth: .infinity, minHeight: 36)
                             .background(
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(isSelected ? Color.white.opacity(0.10) : .clear)
+                                    .fill(isSelected ? theme.surfaceSelected : .clear)
+                            )
+                            .shadow(
+                                color: (isSelected && theme.isLight) ? theme.cardShadow : .clear,
+                                radius: 4,
+                                x: 0,
+                                y: 1
                             )
                     }
                     .buttonStyle(.plain)
@@ -826,11 +845,11 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             .padding(4)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(ObsidianPalette.surface)
+                    .fill(theme.isLight ? theme.surfaceInner : theme.surface)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(ObsidianPalette.border, lineWidth: 1)
+                    .stroke(theme.border, lineWidth: 1)
             )
 
             // Lazy list for 4,500+ library items
@@ -838,7 +857,7 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 if filteredItems.isEmpty {
                     Text(searchText.isEmpty ? "No items in this filter." : "No item named \"\(searchText)\" is in this list.")
                         .font(.system(size: 13))
-                        .foregroundStyle(ObsidianPalette.textMuted)
+                        .foregroundStyle(theme.textMuted)
                         .frame(maxWidth: .infinity)
                         .padding(24)
                 } else {
@@ -858,7 +877,7 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                 },
                                 onRetry: { dataSource.retryItem(id: item.id) }
                             )
-                            Divider().overlay(ObsidianPalette.border)
+                            Divider().overlay(theme.border)
                         }
                     }
                 }
@@ -871,10 +890,13 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
 private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     @ObservedObject var dataSource: DataSource
+    @Binding var themeRaw: String
     @Binding var accentRaw: String
+    let activeTheme: MewtTheme
     let accent: MewtAccent
     let onOpenQR: () -> Void
     let onOpenDiagnostics: () -> Void
+    @Environment(\.mewtTheme) private var theme
 
     @State private var editingAddress: Bool = false
     @State private var draftAddress: String = ""
@@ -886,10 +908,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Destination & Tools")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(ObsidianPalette.textSecondary)
+                    .foregroundStyle(theme.textSecondary)
                 Text("Server")
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(ObsidianPalette.textPrimary)
+                    .foregroundStyle(theme.textPrimary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -899,20 +921,20 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     HStack(spacing: 12) {
                         Image(systemName: "server.rack")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(accent.color)
+                            .foregroundStyle(theme.accentColor)
                             .frame(width: 40, height: 40)
                             .background(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(accent.softFill)
+                                    .fill(theme.accentSoftFill)
                             )
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(dataSource.isPaired ? dataSource.serverName : "No server paired")
                                 .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                             Text(dataSource.isPaired ? dataSource.serverAddress : dataSource.connectionSummary)
                                 .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(ObsidianPalette.textSecondary)
+                                .foregroundStyle(theme.textSecondary)
                                 .lineLimit(2)
                         }
 
@@ -920,10 +942,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
                         Text(dataSource.isPaired ? "Paired" : "Offline")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(dataSource.isPaired ? ObsidianPalette.ok : ObsidianPalette.warn)
+                            .foregroundStyle(dataSource.isPaired ? theme.ok : theme.warn)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(dataSource.isPaired ? ObsidianPalette.okSoft : ObsidianPalette.warnSoft))
+                            .background(Capsule().fill(dataSource.isPaired ? theme.okSoft : theme.warnSoft))
                     }
 
                     if !dataSource.isPaired {
@@ -939,34 +961,34 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             }
                         }
 
-                        Divider().overlay(ObsidianPalette.border)
+                        Divider().overlay(theme.border)
 
                         VStack(alignment: .leading, spacing: 8) {
                             Text("OR PAIR MANUALLY")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .tracking(0.8)
-                                .foregroundStyle(ObsidianPalette.textMuted)
+                                .foregroundStyle(theme.textMuted)
 
                             TextField("http://192.168.4.20:8788", text: $manualAddress)
                                 .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                                 .keyboardType(.URL)
                                 .autocorrectionDisabled()
                                 .textInputAutocapitalization(.never)
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 44)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(ObsidianPalette.border, lineWidth: 1))
+                                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
 
                             TextField("Pairing code shown on dashboard", text: $manualCode)
                                 .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                                 .autocorrectionDisabled()
                                 .textInputAutocapitalization(.characters)
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 44)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(ObsidianPalette.border, lineWidth: 1))
+                                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
 
                             Button {
                                 dataSource.pairManually(address: manualAddress, code: manualCode)
@@ -974,37 +996,37 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             } label: {
                                 Text(dataSource.isPairingBusy ? "Pairing…" : "Pair")
                                     .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(ObsidianPalette.textPrimary)
+                                    .foregroundStyle(theme.textPrimary)
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(ObsidianPalette.surfaceHover))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(ObsidianPalette.borderStrong, lineWidth: 1))
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(theme.surfaceHover))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderStrong, lineWidth: 1))
                             }
                             .buttonStyle(ScalePressButtonStyle())
                             .disabled(dataSource.isPairingBusy || manualAddress.isEmpty || manualCode.isEmpty)
 
                             Text("If iOS asks for Local Network access, tap Allow, then press Pair again.")
                                 .font(.system(size: 11))
-                                .foregroundStyle(ObsidianPalette.textMuted)
+                                .foregroundStyle(theme.textMuted)
                         }
                     } else if editingAddress {
                         VStack(spacing: 8) {
                             TextField("http://192.168.4.20:8788", text: $draftAddress)
                                 .font(.system(size: 12.5, design: .monospaced))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                                 .keyboardType(.URL)
                                 .autocorrectionDisabled()
                                 .textInputAutocapitalization(.never)
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 44)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.color, lineWidth: 1))
+                                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.accentColor, lineWidth: 1))
 
                             HStack(spacing: 8) {
                                 Button("Cancel") { editingAddress = false }
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(ObsidianPalette.textSecondary)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(ObsidianPalette.surface))
+                                    .foregroundStyle(theme.textSecondary)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
 
                                 Button("Save") {
                                     dataSource.saveServerAddress(draftAddress)
@@ -1012,15 +1034,15 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(accent.foreground)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(accent.color))
+                                .foregroundStyle(theme.ctaForeground)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(theme.ctaFill))
                                 .disabled(dataSource.isPairingBusy || draftAddress.isEmpty)
                             }
                         }
                     } else {
                         Text(dataSource.connectionSummary)
                             .font(.system(size: 12))
-                            .foregroundStyle(ObsidianPalette.textSecondary)
+                            .foregroundStyle(theme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         HStack(spacing: 8) {
@@ -1030,10 +1052,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             } label: {
                                 Text("Edit address")
                                     .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(ObsidianPalette.textPrimary)
+                                    .foregroundStyle(theme.textPrimary)
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(ObsidianPalette.surface))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(ObsidianPalette.border, lineWidth: 1))
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(theme.surfaceInner))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
 
@@ -1042,9 +1064,9 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             } label: {
                                 Text("Forget server")
                                     .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(ObsidianPalette.err)
+                                    .foregroundStyle(theme.err)
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(ObsidianPalette.errSoft))
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(theme.errSoft))
                             }
                             .buttonStyle(.plain)
                             .disabled(dataSource.isPairingBusy)
@@ -1063,10 +1085,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             } label: {
                                 Text("Open Settings")
                                     .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(ObsidianPalette.textPrimary)
+                                    .foregroundStyle(theme.textPrimary)
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(ObsidianPalette.surface))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(ObsidianPalette.border, lineWidth: 1))
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(theme.surfaceInner))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1083,56 +1105,110 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                         HStack(spacing: 6) {
                             Text("24/7 Auto-Backup")
                                 .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                             Text(isArmed ? "Armed" : "BGTask")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(isArmed ? ObsidianPalette.ok : accent.color)
+                                .foregroundStyle(isArmed ? theme.ok : theme.accentColor)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     RoundedRectangle(cornerRadius: 5)
-                                        .fill(isArmed ? ObsidianPalette.okSoft : accent.softFill)
+                                        .fill(isArmed ? theme.okSoft : theme.accentSoftFill)
                                 )
                         }
                         Text(dataSource.autoBackupStatusText)
                             .font(.system(size: 11.5))
-                            .foregroundStyle(ObsidianPalette.textMuted)
+                            .foregroundStyle(theme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .tint(accent.color)
+                .tint(theme.isLight ? theme.ctaFill : theme.accentColor)
                 .disabled(!canSchedule)
                 .opacity(canSchedule ? 1.0 : 0.6)
             }
 
-            // Accent Picker
+            // Appearance: Theme (Obsidian / Boreal) + Obsidian Accent Picker
             GlassCard {
-                HStack {
-                    Text("Accent")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(ObsidianPalette.textPrimary)
-                    Spacer()
-                    HStack(spacing: 6) {
-                        ForEach(MewtAccent.allCases) { option in
-                            Button {
-                                withAnimation(ObsidianPalette.smoothCurve) {
-                                    accentRaw = option.rawValue
+                VStack(spacing: 12) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Theme")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                            Text(activeTheme.subtitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        HStack(spacing: 6) {
+                            ForEach(MewtTheme.allCases) { option in
+                                let isSelected = activeTheme == option
+                                Button {
+                                    withAnimation(ObsidianPalette.smoothCurve) {
+                                        themeRaw = option.rawValue
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        ZStack {
+                                            Circle()
+                                                .fill(option.swatchBackground)
+                                                .frame(width: 12, height: 12)
+                                                .overlay(Circle().stroke(theme.borderStrong, lineWidth: 1))
+                                            Circle()
+                                                .fill(option.swatchAccent)
+                                                .frame(width: 5, height: 5)
+                                        }
+                                        Text(option.displayName)
+                                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .frame(minHeight: 36)
+                                    .foregroundStyle(isSelected ? theme.textPrimary : theme.textMuted)
+                                    .background(
+                                        Capsule()
+                                            .fill(isSelected ? (theme.isLight ? theme.surfaceInner : theme.surfaceSelected) : .clear)
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(isSelected ? theme.borderStrong : .clear, lineWidth: 1)
+                                    )
                                 }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle().fill(option.color).frame(width: 8, height: 8)
-                                    Text(option.displayName)
-                                        .font(.system(size: 12, weight: .medium))
-                                }
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 36)
-                                .foregroundStyle(accentRaw == option.rawValue ? ObsidianPalette.textPrimary : ObsidianPalette.textMuted)
-                                .background(
-                                    Capsule()
-                                        .fill(accentRaw == option.rawValue ? Color.white.opacity(0.10) : .clear)
-                                )
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if activeTheme == .obsidian {
+                        Divider().overlay(theme.border)
+
+                        HStack {
+                            Text("Accent")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                            Spacer()
+                            HStack(spacing: 6) {
+                                ForEach(MewtAccent.allCases) { option in
+                                    Button {
+                                        withAnimation(ObsidianPalette.smoothCurve) {
+                                            accentRaw = option.rawValue
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Circle().fill(option.color).frame(width: 8, height: 8)
+                                            Text(option.displayName)
+                                                .font(.system(size: 12, weight: .medium))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .frame(minHeight: 34)
+                                        .foregroundStyle(accentRaw == option.rawValue ? theme.textPrimary : theme.textMuted)
+                                        .background(
+                                            Capsule()
+                                                .fill(accentRaw == option.rawValue ? theme.surfaceSelected : .clear)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 }
@@ -1145,11 +1221,11 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                         HStack {
                             Label("Stored parts of a photo or video", systemImage: "square.stack.3d.up")
                                 .font(.system(size: 13.5))
-                                .foregroundStyle(ObsidianPalette.textPrimary)
+                                .foregroundStyle(theme.textPrimary)
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(ObsidianPalette.textMuted)
+                                .foregroundStyle(theme.textMuted)
                         }
                         .padding(14)
                         .frame(minHeight: 50)
@@ -1157,7 +1233,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     }
                     .buttonStyle(.plain)
 
-                    Divider().overlay(ObsidianPalette.border)
+                    Divider().overlay(theme.border)
 
                     if let url = dataSource.logExportURL {
                         ShareLink(item: url) {
@@ -1165,15 +1241,15 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Label("Export diagnostics log", systemImage: "square.and.arrow.up")
                                         .font(.system(size: 13.5))
-                                        .foregroundStyle(ObsidianPalette.textPrimary)
+                                        .foregroundStyle(theme.textPrimary)
                                     Text("Files › On My iPhone › MewtPhotos")
                                         .font(.system(size: 11))
-                                        .foregroundStyle(ObsidianPalette.textMuted)
+                                        .foregroundStyle(theme.textMuted)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(ObsidianPalette.textMuted)
+                                    .foregroundStyle(theme.textMuted)
                             }
                             .padding(14)
                             .frame(minHeight: 50)
@@ -1183,10 +1259,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Export diagnostics log")
                                     .font(.system(size: 13.5))
-                                    .foregroundStyle(ObsidianPalette.textMuted)
+                                    .foregroundStyle(theme.textMuted)
                                 Text("Log file appears after first run")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(ObsidianPalette.textMuted)
+                                    .foregroundStyle(theme.textMuted)
                             }
                             Spacer()
                         }
@@ -1201,7 +1277,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 Text("Plain HTTP · Local LAN")
             }
             .font(.system(size: 10.5, design: .monospaced))
-            .foregroundStyle(ObsidianPalette.textMuted)
+            .foregroundStyle(theme.textMuted)
             .padding(.horizontal, 4)
         }
     }
@@ -1214,21 +1290,22 @@ private struct PhotoAccessBanner: View {
     let message: String
     let accent: MewtAccent
     let onAllowAccess: () -> Void
+    @Environment(\.mewtTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 15))
-                    .foregroundStyle(ObsidianPalette.warn)
+                    .foregroundStyle(theme.warn)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(state == .notDetermined ? "Photo access needed" : "Full photo access required")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ObsidianPalette.warn)
+                        .foregroundStyle(theme.warn)
                     Text(message)
                         .font(.system(size: 12))
-                        .foregroundStyle(ObsidianPalette.textSecondary)
+                        .foregroundStyle(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1237,9 +1314,9 @@ private struct PhotoAccessBanner: View {
                 Button(action: onAllowAccess) {
                     Text("Allow Access")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(accent.foreground)
+                        .foregroundStyle(theme.ctaForeground)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.color))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.ctaFill))
                 }
                 .buttonStyle(ScalePressButtonStyle())
             } else if state != .restricted {
@@ -1248,17 +1325,17 @@ private struct PhotoAccessBanner: View {
                 } label: {
                     Text("Open Settings")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ObsidianPalette.textPrimary)
+                        .foregroundStyle(theme.textPrimary)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ObsidianPalette.surfaceHover))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ObsidianPalette.borderStrong, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.surfaceHover))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.borderStrong, lineWidth: 1))
                 }
                 .buttonStyle(ScalePressButtonStyle())
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ObsidianPalette.warnSoft))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(ObsidianPalette.warn.opacity(0.28), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.warnSoft))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(theme.warn.opacity(0.28), lineWidth: 1))
     }
 }
 
@@ -1266,20 +1343,21 @@ private struct AlertBannerCard: View {
     let title: String
     let detail: String
     let isError: Bool
+    @Environment(\.mewtTheme) private var theme
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 15))
-                .foregroundStyle(isError ? ObsidianPalette.err : ObsidianPalette.ok)
+                .foregroundStyle(isError ? theme.err : theme.ok)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isError ? ObsidianPalette.err : ObsidianPalette.ok)
+                    .foregroundStyle(isError ? theme.err : theme.ok)
                 Text(detail)
                     .font(.system(size: 12))
-                    .foregroundStyle(ObsidianPalette.textSecondary)
+                    .foregroundStyle(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -1287,11 +1365,11 @@ private struct AlertBannerCard: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(isError ? ObsidianPalette.errSoft : ObsidianPalette.okSoft)
+                .fill(isError ? theme.errSoft : theme.okSoft)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke((isError ? ObsidianPalette.err : ObsidianPalette.ok).opacity(0.28), lineWidth: 1)
+                .stroke((isError ? theme.err : theme.ok).opacity(0.28), lineWidth: 1)
         )
     }
 }
@@ -1306,38 +1384,39 @@ private struct AlertsSheetView: View {
     let alerts: [MewtAlertItem]
     let accent: MewtAccent
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.mewtTheme) private var theme
 
     var body: some View {
         NavigationStack {
             ZStack {
-                ObsidianPalette.sheetBackground.ignoresSafeArea()
+                theme.sheetBackground.ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 12) {
                         if alerts.isEmpty {
                             Text("No active alerts.")
                                 .font(.system(size: 13))
-                                .foregroundStyle(ObsidianPalette.textMuted)
+                                .foregroundStyle(theme.textMuted)
                                 .padding(.top, 32)
                         } else {
                             ForEach(alerts) { alert in
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(alert.title)
                                         .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(alert.isError ? ObsidianPalette.err : ObsidianPalette.textPrimary)
+                                        .foregroundStyle(alert.isError ? theme.err : theme.textPrimary)
                                     Text(alert.detail)
                                         .font(.system(size: 12))
-                                        .foregroundStyle(ObsidianPalette.textSecondary)
+                                        .foregroundStyle(theme.textSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(14)
                                 .background(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(alert.isError ? ObsidianPalette.errSoft : ObsidianPalette.surface)
+                                        .fill(alert.isError ? theme.errSoft : theme.cardFill)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(alert.isError ? ObsidianPalette.err.opacity(0.25) : ObsidianPalette.border, lineWidth: 1)
+                                        .stroke(alert.isError ? theme.err.opacity(0.25) : theme.border, lineWidth: 1)
                                 )
                             }
                         }
@@ -1350,17 +1429,16 @@ private struct AlertsSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .foregroundStyle(accent.color)
+                        .foregroundStyle(theme.accentColor)
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 }
 
 // MARK: - Xcode Preview
 
-#Preview("Obsidian Glass Bento") {
+#Preview("Obsidian & Boreal") {
     MewtPhotosRedesignView(
         dataSource: PreviewMewtDataSource(),
         scanner: { onScan in
