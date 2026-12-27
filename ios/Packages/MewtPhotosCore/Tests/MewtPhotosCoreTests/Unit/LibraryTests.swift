@@ -65,6 +65,27 @@ struct KnownAssetsTests {
         let text = String(decoding: body, as: UTF8.self)
         #expect(text.contains(#""paired":true"#))
     }
+
+    @Test("a held pair without its companion is not counted as held")
+    func incompletePairs() async throws {
+        let fake = FakeTransport([.json(#"{"known":[false,true]}"#)])
+        let client = ServerClient(base: URL(string: "http://127.0.0.1:8787")!, transport: fake)
+        let held = try await client.removingIncompletePairs(from: ["photo", "live", "raw"],
+                                                            pairs: ["live", "raw", "notHeld"], key: DeviceKey("tok"))
+        #expect(held == ["photo", "raw"])
+        let body = String(decoding: try #require(await fake.requests().first?.body), as: UTF8.self)
+        #expect(!body.contains("photo") && !body.contains("notHeld"))
+    }
+
+    @Test("a failed pair check throws instead of keeping the held list")
+    func pairCheckFailure() async {
+        let fake = FakeTransport([.json(#"{"known":[]}"#)])
+        let client = ServerClient(base: URL(string: "http://127.0.0.1:8787")!, transport: fake)
+        let error = await capturedError {
+            _ = try await client.removingIncompletePairs(from: ["live"], pairs: ["live"], key: DeviceKey("tok"))
+        }
+        #expect(error != nil)
+    }
 }
 
 @Suite("PC count for this iPhone")

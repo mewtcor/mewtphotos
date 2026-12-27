@@ -20,9 +20,9 @@
   <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
-  <key>NSPhotoLibraryUsageDescription</key><string>Mewt Photos reads your photo library to back it up to your PC. It never changes or deletes anything.</string>
-  <key>NSLocalNetworkUsageDescription</key><string>Mewt Photos connects to your PC on this Wi-Fi network.</string>
-  <key>NSCameraUsageDescription</key><string>Used only to scan the pairing QR code shown on your PC.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Mewt Photos reads your photo library to back it up to your server. It never changes or deletes anything.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Mewt Photos connects to your server on this Wi-Fi network.</string>
+  <key>NSCameraUsageDescription</key><string>Used only to scan the pairing QR code shown on your server.</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>UIBackgroundModes</key>

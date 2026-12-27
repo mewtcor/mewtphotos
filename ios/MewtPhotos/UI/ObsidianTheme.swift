@@ -7,6 +7,7 @@ import SwiftUI
 public enum MewtTheme: String, CaseIterable, Identifiable {
     case obsidian
     case boreal
+    case borealNight
 
     public var id: String { rawValue }
 
@@ -14,6 +15,7 @@ public enum MewtTheme: String, CaseIterable, Identifiable {
         switch self {
         case .obsidian: return "Obsidian"
         case .boreal: return "Boreal"
+        case .borealNight: return "Boreal Night"
         }
     }
 
@@ -21,12 +23,13 @@ public enum MewtTheme: String, CaseIterable, Identifiable {
         switch self {
         case .obsidian: return "Dark glass"
         case .boreal: return "Alpine sky"
+        case .borealNight: return "Aurora night"
         }
     }
 
     public var colorScheme: ColorScheme {
         switch self {
-        case .obsidian: return .dark
+        case .obsidian, .borealNight: return .dark
         case .boreal: return .light
         }
     }
@@ -35,6 +38,7 @@ public enum MewtTheme: String, CaseIterable, Identifiable {
         switch self {
         case .obsidian: return Color(hex: 0x0A0A0F)
         case .boreal: return Color(hex: 0xEFF5F8)
+        case .borealNight: return Color(hex: 0x122B48)
         }
     }
 
@@ -42,6 +46,7 @@ public enum MewtTheme: String, CaseIterable, Identifiable {
         switch self {
         case .obsidian: return Color(hex: 0x38BDF8)
         case .boreal: return Color(hex: 0x34D399)
+        case .borealNight: return Color(hex: 0x68EBBD)
         }
     }
 
@@ -111,14 +116,14 @@ public enum MewtTheme: String, CaseIterable, Identifiable {
                 border: Color(hex: 0xD6E2EC),
                 borderStrong: Color(hex: 0xC4D5E3),
                 trackBackground: Color(hex: 0xDCE7F0),
-                textPrimary: Color(hex: 0x102033),
-                textSecondary: Color(hex: 0x5A6D82),
-                textMuted: Color(hex: 0x7C8FA4),
-                accentColor: Color(hex: 0x2B7FFF),
+                textPrimary: Color(hex: 0x102237),
+                textSecondary: Color(hex: 0x51667D),
+                textMuted: Color(hex: 0x51667D),
+                accentColor: Color(hex: 0x1E63B0),
                 accentForeground: Color(hex: 0xFFFFFF),
                 accentSoftFill: Color(hex: 0xE3F0FF),
                 accentGlow: Color(hex: 0x2B7FFF, alpha: 0.16),
-                ctaFill: Color(hex: 0x34D399),
+                ctaFill: Color(hex: 0x30D5A0),
                 ctaForeground: Color(hex: 0x08231B),
                 ctaLip: Color(hex: 0x0D845C, alpha: 0.42),
                 ctaShadow: Color(hex: 0x0D845C, alpha: 0.20),
@@ -131,6 +136,48 @@ public enum MewtTheme: String, CaseIterable, Identifiable {
                 err: Color(hex: 0xCF1F42),
                 errDot: Color(hex: 0xF43F5E),
                 errSoft: Color(hex: 0xFFE4E6)
+            )
+        case .borealNight:
+            return MewtThemePalette(
+                isLight: false,
+                background: Color(hex: 0x0B1627),
+                backgroundGlow: Color(hex: 0x1B3550, alpha: 0.55),
+                cardFill: Color(hex: 0x20334D, alpha: 0.94),
+                cardUseMaterial: true,
+                cardShadow: Color.black.opacity(0.18),
+                surface: Color(hex: 0x20334D, alpha: 0.94),
+                surfaceInner: Color(hex: 0x243B59),
+                surfaceControl: Color(hex: 0x20334D),
+                surfaceSelected: Color(hex: 0x344C6A),
+                surfaceHover: Color(hex: 0x2B4260),
+                surfaceSolid: Color(hex: 0x14243B),
+                sheetBackground: Color(hex: 0x14243B),
+                dockFill: Color(hex: 0x20334D, alpha: 0.94),
+                dockBorder: Color(hex: 0x9AB6DC, alpha: 0.21),
+                dockShadow: Color.black.opacity(0.3),
+                border: Color(hex: 0x9AB6DC, alpha: 0.21),
+                borderStrong: Color(hex: 0x405776),
+                trackBackground: Color(hex: 0x2B3B57),
+                textPrimary: Color(hex: 0xEFF7FF),
+                textSecondary: Color(hex: 0xB4C5DF),
+                textMuted: Color(hex: 0x91A6C3),
+                accentColor: Color(hex: 0x89C7FF),
+                accentForeground: Color(hex: 0x102237),
+                accentSoftFill: Color(hex: 0x243B59),
+                accentGlow: Color(hex: 0x499CEB, alpha: 0.16),
+                ctaFill: Color(hex: 0x68EBBD),
+                ctaForeground: Color(hex: 0x08231B),
+                ctaLip: Color(hex: 0x0D845C, alpha: 0.42),
+                ctaShadow: Color(hex: 0x0D845C, alpha: 0.20),
+                ok: Color(hex: 0x68EBBD),
+                okDot: Color(hex: 0x4BDFA7),
+                okSoft: Color(hex: 0x173F3C),
+                warn: Color(hex: 0xFFCE80),
+                warnDot: Color(hex: 0xF59E0B),
+                warnSoft: Color(hex: 0x493A28),
+                err: Color(hex: 0xFFA7AB),
+                errDot: Color(hex: 0xF43F5E),
+                errSoft: Color(hex: 0x492B39)
             )
         }
     }
@@ -267,26 +314,65 @@ public extension Color {
 
 // MARK: - Background & Card Surfaces
 
-public struct ObsidianBackground: View {
-    let accent: MewtAccent
+struct MewtBackground: View {
+    let appearance: MewtTheme
     @Environment(\.mewtTheme) private var theme
 
-    public init(accent: MewtAccent) {
-        self.accent = accent
-    }
-
-    public var body: some View {
+    var body: some View {
         ZStack {
-            theme.background.ignoresSafeArea()
-            RadialGradient(
-                colors: [theme.backgroundGlow, .clear],
-                center: theme.isLight ? .top : .topTrailing,
-                startRadius: 10,
-                endRadius: theme.isLight ? 360 : 280
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
+            if appearance != .obsidian {
+                LinearGradient(
+                    colors: theme.isLight
+                        ? [Color(hex: 0xE0EFFA), Color(hex: 0xF3F8FC)]
+                        : [Color(hex: 0x122B48), Color(hex: 0x0B1627)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .overlay { BorealAurora(isNight: !theme.isLight) }
+                .ignoresSafeArea()
+            } else {
+                theme.background.ignoresSafeArea()
+                RadialGradient(
+                    colors: [theme.backgroundGlow, .clear],
+                    center: .topTrailing,
+                    startRadius: 10,
+                    endRadius: 280
+                )
+                .ignoresSafeArea()
+            }
         }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct BorealAurora: View {
+    let isNight: Bool
+
+    var body: some View {
+        ZStack {
+            Ellipse()
+                .fill(Color(hex: isNight ? 0x4FE7CE : 0x8EEED4).opacity(isNight ? 0.12 : 0.20))
+                .frame(width: 520, height: 150)
+                .blur(radius: 38)
+                .rotationEffect(.degrees(-18))
+                .offset(x: -65, y: -115)
+            Ellipse()
+                .fill(Color(hex: isNight ? 0x8A6BEA : 0xB7ADFF).opacity(isNight ? 0.09 : 0.14))
+                .frame(width: 430, height: 130)
+                .blur(radius: 38)
+                .rotationEffect(.degrees(18))
+                .offset(x: 100, y: -45)
+            Ellipse()
+                .fill(Color(hex: isNight ? 0x499CEB : 0x75CAFF).opacity(isNight ? 0.08 : 0.12))
+                .frame(width: 420, height: 125)
+                .blur(radius: 38)
+                .rotationEffect(.degrees(-12))
+                .offset(x: -80, y: 35)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .offset(y: 150)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -440,215 +526,7 @@ public struct ScalePressButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Option A: Segmented Coverage Status Hero
-
-public struct CoverageStatusHero: View {
-    let backedUpCount: Int
-    let totalCount: Int
-    let failedCount: Int
-    let known: Bool
-    let isBackingUp: Bool
-    let isRecounting: Bool
-    let subtitle: String
-    @Environment(\.mewtTheme) private var theme
-    @State private var pulseActive: Bool = false
-
-    public init(
-        backedUpCount: Int,
-        totalCount: Int,
-        failedCount: Int,
-        known: Bool,
-        isBackingUp: Bool,
-        isRecounting: Bool,
-        subtitle: String
-    ) {
-        self.backedUpCount = backedUpCount
-        self.totalCount = totalCount
-        self.failedCount = failedCount
-        self.known = known
-        self.isBackingUp = isBackingUp
-        self.isRecounting = isRecounting
-        self.subtitle = subtitle
-    }
-
-    private var remainingCount: Int {
-        guard known else { return totalCount }
-        return max(0, totalCount - backedUpCount)
-    }
-
-    private var pendingOnlyCount: Int {
-        max(0, remainingCount - failedCount)
-    }
-
-    private var isFullySynced: Bool {
-        known && totalCount > 0 && remainingCount == 0 && failedCount == 0 && !isBackingUp
-    }
-
-    /// Never rounds up to 100% while any item remains unbacked-up.
-    public static func formattedPercentage(backedUp: Int, total: Int) -> String {
-        guard total > 0 else { return "—" }
-        if backedUp >= total { return "100%" }
-        let raw = (Double(max(0, backedUp)) / Double(total)) * 100.0
-        if raw >= 99.0 {
-            let floored = min(99.9, floor(raw * 10.0) / 10.0)
-            return String(format: "%.1f%%", floored)
-        }
-        return "\(Int(floor(raw)))%"
-    }
-
-    private var percentageText: String {
-        guard known, totalCount > 0 else { return "—" }
-        return Self.formattedPercentage(backedUp: backedUpCount, total: totalCount)
-    }
-
-    private var percentageColor: Color {
-        guard known, totalCount > 0 else { return theme.textMuted }
-        if isBackingUp { return theme.accentColor }
-        if failedCount > 0 { return theme.err }
-        if remainingCount > 0 { return theme.warn }
-        return theme.ok
-    }
-
-    private var statusPillText: String {
-        if !known {
-            return isRecounting ? "CHECKING" : "NOT CHECKED"
-        }
-        if isBackingUp {
-            return remainingCount > 0 ? "SYNCING · \(remainingCount) LEFT" : "SYNCING"
-        }
-        if failedCount > 0 {
-            if pendingOnlyCount > 0 {
-                return "\(failedCount) FAILED · \(pendingOnlyCount) PENDING"
-            }
-            return "\(failedCount) FAILED"
-        }
-        if remainingCount > 0 {
-            return "\(remainingCount) PENDING"
-        }
-        return "ALL SYNCED"
-    }
-
-    private var statusPillForeground: Color {
-        if !known { return theme.textMuted }
-        if isBackingUp { return theme.accentColor }
-        if failedCount > 0 { return theme.err }
-        if remainingCount > 0 { return theme.warn }
-        return theme.ok
-    }
-
-    private var statusPillBackground: Color {
-        if !known { return theme.surfaceControl }
-        if isBackingUp { return theme.accentSoftFill }
-        if failedCount > 0 { return theme.errSoft }
-        if remainingCount > 0 { return theme.warnSoft }
-        return theme.okSoft
-    }
-
-    private var statusDotColor: Color? {
-        if !known { return nil }
-        if isBackingUp { return theme.accentColor }
-        if failedCount > 0 { return theme.errDot }
-        if remainingCount > 0 { return theme.warnDot }
-        return nil
-    }
-
-    private var subtitleColor: Color {
-        if !known { return theme.textSecondary }
-        if failedCount > 0 && !isBackingUp { return theme.err }
-        if remainingCount > 0 && !isBackingUp { return theme.warn }
-        return theme.textSecondary
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            // Top label + honest status badge
-            HStack(alignment: .center, spacing: 8) {
-                Text("LIBRARY COVERAGE")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(0.8)
-                    .foregroundStyle(theme.textMuted)
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 5) {
-                    if let dotColor = statusDotColor {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 6, height: 6)
-                            .opacity(pulseActive ? 0.45 : 1.0)
-                    } else if isFullySynced {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    Text(statusPillText)
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-                .foregroundStyle(statusPillForeground)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(statusPillBackground))
-                .overlay(
-                    Capsule()
-                        .stroke(statusPillForeground.opacity(theme.isLight ? 0.22 : 0.30), lineWidth: 1)
-                )
-            }
-
-            // Count + floored percentage
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if known {
-                    Text(backedUpCount, format: .number)
-                        .font(.system(size: 28, weight: .bold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary)
-                } else {
-                    Text("—")
-                        .font(.system(size: 28, weight: .bold, design: .monospaced))
-                        .foregroundStyle(theme.textPrimary)
-                }
-
-                Text("/ \(totalCount.formatted())")
-                    .font(.system(size: 13.5, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textMuted)
-
-                Spacer(minLength: 6)
-
-                Text(percentageText)
-                    .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(percentageColor)
-            }
-
-            // Precision segmented bar with guaranteed visible pending/failed tail
-            SegmentedCoverageBar(
-                backedUpCount: backedUpCount,
-                totalCount: totalCount,
-                pendingCount: pendingOnlyCount,
-                failedCount: failedCount,
-                known: known,
-                isBackingUp: isBackingUp,
-                pulseActive: pulseActive
-            )
-
-            // Actionable subtitle
-            Text(subtitle)
-                .font(.system(size: 12, weight: (remainingCount > 0 && known && !isBackingUp) ? .medium : .regular))
-                .foregroundStyle(subtitleColor)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
-                pulseActive = true
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(known ? "\(backedUpCount) of \(totalCount) synced, \(statusPillText)" : "Coverage not checked yet")
-    }
-}
-
-private struct SegmentedCoverageBar: View {
+struct SegmentedCoverageBar: View {
     let backedUpCount: Int
     let totalCount: Int
     let pendingCount: Int
@@ -829,7 +707,7 @@ public enum MewtTab: String, CaseIterable, Identifiable {
 
     public var icon: String {
         switch self {
-        case .backup: return "square.grid.2x2"
+        case .backup: return "arrow.up.circle"
         case .library: return "photo.on.rectangle.angled"
         case .server: return "server.rack"
         }
@@ -857,11 +735,11 @@ public struct FloatingGlassDock: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                            .font(.title3.weight(isSelected ? .semibold : .regular))
                         Text(tab.title)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
                     }
-                    .foregroundStyle(isSelected ? theme.textPrimary : theme.textMuted)
+                    .foregroundStyle(isSelected ? theme.accentColor : theme.textMuted)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .padding(.vertical, 6)
                     .background(
@@ -879,6 +757,7 @@ public struct FloatingGlassDock: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(6)
@@ -896,6 +775,6 @@ public struct FloatingGlassDock: View {
         )
         .shadow(color: theme.dockShadow, radius: theme.isLight ? 18 : 24, x: 0, y: theme.isLight ? 8 : 12)
         .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+
     }
 }

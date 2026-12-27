@@ -158,7 +158,7 @@ public struct ServerClient: Sendable {
         // The server upper-cases the code and strips punctuation itself, so only whitespace is trimmed here.
         let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = Self.clampedName(deviceName)
-        guard !trimmedCode.isEmpty else { throw ServerClientError.invalidInput("Enter the pairing code shown on your PC.") }
+        guard !trimmedCode.isEmpty else { throw ServerClientError.invalidInput("Enter the pairing code shown on your server.") }
         guard !name.isEmpty else { throw ServerClientError.invalidInput("Enter a name for this iPhone.") }
         let body: Data
         do {
@@ -169,7 +169,7 @@ public struct ServerClient: Sendable {
         let reply = try decode(PairReply.self, from: try await perform(
             "POST", "api/v1/pair", headers: ["Content-Type": "application/json"], body: body))
         guard !reply.token.isEmpty else {
-            throw ServerClientError.unexpectedResponse("The PC paired this iPhone but sent no key.")
+            throw ServerClientError.unexpectedResponse("The server paired this iPhone but sent no key.")
         }
         return PairResult(key: DeviceKey(reply.token), deviceId: reply.deviceId)
     }
@@ -223,7 +223,7 @@ public struct ServerClient: Sendable {
             return try JSONDecoder().decode(type, from: data)
         } catch {
             // No body text in the message: a pair reply holds the key.
-            throw ServerClientError.unexpectedResponse("The PC's reply was not what Mewt Photos expected.")
+            throw ServerClientError.unexpectedResponse("The server's reply was not what Mewt Photos expected.")
         }
     }
 }

@@ -21,7 +21,7 @@ struct ContentView: View {
                     NavigationLink {
                         LibraryView(pairing: model)
                     } label: {
-                        NavRow(title: "Photo access and what is not on the PC", systemName: "photo.stack")
+                        NavRow(title: "Photo access and what is not on the server", systemName: "photo.stack")
                     }
                     if let backup = model.backup {
                         RowDivider()
@@ -104,18 +104,18 @@ struct ContentView: View {
     }
 
     private var pairSection: some View {
-        Panel("Pair with your PC") {
+        Panel("Pair with your server") {
             if PairScanner.isAvailable {
                 Button {
                     scanning = true
                 } label: {
-                    Label("Scan the QR code on the PC", systemImage: "qrcode.viewfinder")
+                    Label("Scan the QR code on the server", systemImage: "qrcode.viewfinder")
                 }
                 .buttonStyle(.primary)
                 .disabled(model.isBusy)
             }
             VStack(alignment: .leading, spacing: 6) {
-                FieldLabel("PC address")
+                FieldLabel("Server address")
                 TextField("http://192.168.1.10:8787", text: $model.addressText)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -124,7 +124,7 @@ struct ContentView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 FieldLabel("Pairing code")
-                TextField("Code shown on the PC", text: $model.codeText)
+                TextField("Code shown on the server", text: $model.codeText)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .fieldStyle()
@@ -142,7 +142,7 @@ struct ContentView: View {
     }
 
     private func pairedSection(_ info: PairedInfo) -> some View {
-        Panel("Paired PC") {
+        Panel("Paired server") {
             HStack(spacing: 14) {
                 IconBadge(systemName: "desktopcomputer", tint: Theme.cyan, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
@@ -155,8 +155,8 @@ struct ContentView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                FieldLabel("PC address")
-                TextField("PC address", text: $model.addressText)
+                FieldLabel("Server address")
+                TextField("Server address", text: $model.addressText)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -167,7 +167,7 @@ struct ContentView: View {
             }
             .buttonStyle(.secondary)
             .disabled(model.isBusy || model.addressText.isEmpty)
-            Button("Forget this PC", role: .destructive) {
+            Button("Forget this server", role: .destructive) {
                 Task { await model.forget() }
             }
             .buttonStyle(.danger)

@@ -165,7 +165,7 @@ extension ServerClient {
             let reply = try JSONDecoder().decode(FinishReply.self, from: data)
             return (reply.status, reply.endToEndVerified)
         } catch {
-            throw ServerClientError.unexpectedResponse("The PC's reply was not what Mewt Photos expected.")
+            throw ServerClientError.unexpectedResponse("The server's reply was not what Mewt Photos expected.")
         }
     }
 

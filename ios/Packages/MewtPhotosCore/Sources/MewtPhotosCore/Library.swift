@@ -27,7 +27,7 @@ public enum LibraryAccess: Equatable, Sendable {
         case .restricted:
             return "Photo access is restricted on this iPhone, for example by Screen Time or a device profile. Mewt Photos cannot read your photos."
         case .notDetermined:
-            return "Mewt Photos needs access to your photos to see what is not on the PC yet. Tap Allow Access."
+            return "Mewt Photos needs access to your photos to see what is not on the server yet. Tap Allow Access."
         }
     }
 }
@@ -61,11 +61,19 @@ extension ServerClient {
             let body = try JSONEncoder().encode(AssetCheckBody(items: items))
             let reply = try decode(AssetCheckReply.self, from: try await perform("POST", "api/v1/assets/check", headers: json, body: body))
             guard reply.known.count == batch.count else {
-                throw ServerClientError.unexpectedResponse("The PC answered for a different number of items.")
+                throw ServerClientError.unexpectedResponse("The server answered for a different number of items.")
             }
             known += reply.known
         }
         return known
+    }
+
+    /// Drops held pairs (Live Photo, RAW+JPEG) whose companion the server cannot confirm on disk.
+    /// Only meaningful on servers that advertise `pairAssetCheck`.
+    public func removingIncompletePairs(from held: Set<String>, pairs: Set<String>, key: DeviceKey) async throws -> Set<String> {
+        let ids = held.intersection(pairs).sorted()
+        let intact = try await knownAssets(key: key, assetIds: ids, paired: pairs)
+        return held.subtracting(zip(ids, intact).filter { !$0.1 }.map(\.0))
     }
 }
 

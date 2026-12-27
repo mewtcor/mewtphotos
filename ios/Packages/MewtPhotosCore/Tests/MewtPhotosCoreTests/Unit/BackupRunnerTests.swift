@@ -72,6 +72,15 @@ private let anyDate = Date(timeIntervalSince1970: 100)
 
 @Suite("Run loop")
 struct BackupRunnerTests {
+    @Test func defaultFinishTimeIsMeasuredAfterTheSend() async throws {
+        let log = StepLog()
+        let start = Date()
+        let result = await runner(log).run(entries(["A"])) { _ in }
+        let finished = try #require(result.record.finishedAt)
+        #expect(finished >= start)
+        #expect(finished <= Date())
+    }
+
     @Test("every pending photo is exported, sent and verified, and the run finishes")
     func happyPath() async {
         let log = StepLog()

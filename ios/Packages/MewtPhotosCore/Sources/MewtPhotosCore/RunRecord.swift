@@ -26,6 +26,17 @@ public struct RunEntry: Codable, Equatable, Sendable {
 }
 
 public struct RunRecord: Codable, Equatable, Sendable {
+    /// The canonical paired origin and server-issued device ID. Never the key or pairing code.
+    public struct Destination: Codable, Equatable, Sendable {
+        let serverURL: String
+        let deviceID: String
+
+        public init(_ pairing: PairedInfo) {
+            serverURL = pairing.serverURL
+            deviceID = pairing.deviceId
+        }
+    }
+
     public static let currentSchema = 1
 
     public let schema: Int
@@ -33,6 +44,7 @@ public struct RunRecord: Codable, Equatable, Sendable {
     public var finishedAt: Date?
     public var status: RunStatus
     public var entries: [RunEntry]
+    public private(set) var destination: Destination?
 
     public init(startedAt: Date, entries: [RunEntry]) {
         self.schema = Self.currentSchema
@@ -60,13 +72,16 @@ public struct RunRecord: Codable, Equatable, Sendable {
 
     /// Opens the run to use now. An unfinished run (running or stopped) is continued as it was, plus any library items
     /// that appeared since it started; a finished one is kept until a new run replaces it, so its result can still be shown.
-    public static func open(existing: RunRecord?, plan: [(item: LibraryItem, decision: PlanDecision)], at now: Date) -> RunRecord {
-        if var existing, existing.status != .finished {
+    public static func open(existing: RunRecord?, plan: [(item: LibraryItem, decision: PlanDecision)], at now: Date,
+                            destination: Destination? = nil) -> RunRecord {
+        if var existing, existing.destination == destination, existing.status != .finished {
             let listed = Set(existing.entries.map(\.assetId))
             existing.entries += plan.filter { !listed.contains($0.item.assetId) }.map(runEntry)
             return existing
         }
-        return start(plan, at: now)
+        var fresh = start(plan, at: now)
+        fresh.destination = destination
+        return fresh
     }
 
     /// The index of the next item still waiting for an outcome, or nil when none is left.
@@ -76,6 +91,16 @@ public struct RunRecord: Codable, Equatable, Sendable {
 
     public var totals: RunTotals {
         RunTotals.tally(entries.map(\.outcome))
+    }
+
+    /// A resumed run can reuse prior successes as evidence only if the current pair-aware plan confirms them.
+    public func previousSuccessesConfirmed(by known: Set<String>) -> Bool {
+        entries.allSatisfy { entry in
+            switch entry.outcome {
+            case .alreadyOnPC, .verified: return known.contains(entry.assetId)
+            case .pending, .failed, .unavailable: return true
+            }
+        }
     }
 
     /// Saves one item's outcome. Ignored for an index out of range.

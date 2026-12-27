@@ -38,7 +38,6 @@ struct MewtPhotosApp: App {
                     DiagnosticsView(pairing: model)
                 }
             )
-            .preferredColorScheme(.dark)
             .task { await model.start() }
         }
     }

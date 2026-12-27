@@ -6,6 +6,135 @@ import UIKit
 import Photos
 import MewtPhotosCore
 
+/// Local display images only. PhotoKit remains the source of truth even on a cache hit.
+@MainActor
+public final class ThumbnailProvider: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
+    @Published private(set) var generation = UUID()
+    private let cache = NSCache<NSString, UIImage>()
+    private let manager = PHImageManager.default()
+    private var requests: [UUID: PHImageRequestID] = [:]
+    private var observing = false
+
+    override init() {
+        super.init()
+        cache.countLimit = 72
+        cache.totalCostLimit = 20 * 1024 * 1024
+    }
+
+    nonisolated public func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in self?.invalidate() }
+    }
+
+    func invalidate() {
+        let pending = requests.values
+        requests.removeAll()
+        for request in pending { manager.cancelImageRequest(request) }
+        cache.removeAllObjects()
+        generation = UUID()
+    }
+
+    private func visibleAsset(_ id: String) -> PHAsset? {
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              !asset.isHidden else { return nil }
+        return asset
+    }
+
+    func cancel(_ token: UUID) {
+        if let request = requests.removeValue(forKey: token) { manager.cancelImageRequest(request) }
+    }
+
+    func load(_ id: String, token: UUID, deliver: @escaping @MainActor (UIImage) -> Void) {
+        guard let asset = visibleAsset(id) else { return }
+        if !observing {
+            PHPhotoLibrary.shared().register(self)
+            observing = true
+        }
+        if let cached = cache.object(forKey: id as NSString) {
+            deliver(cached)
+            return
+        }
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = false
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .exact
+        requests[token] = manager.requestImage(for: asset, targetSize: CGSize(width: 336, height: 336),
+                                               contentMode: .aspectFill, options: options) { [weak self] image, _ in
+            Task { @MainActor in
+                guard let self, self.requests.removeValue(forKey: token) != nil,
+                      let image, self.visibleAsset(id) != nil else { return }
+                let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 336 * 336 * 4
+                self.cache.setObject(image, forKey: id as NSString, cost: cost)
+                deliver(image)
+            }
+        }
+    }
+}
+
+private struct ThumbnailKey: EnvironmentKey {
+    static let defaultValue: ThumbnailProvider? = nil
+}
+
+extension EnvironmentValues {
+    var thumbnailProvider: ThumbnailProvider? {
+        get { self[ThumbnailKey.self] }
+        set { self[ThumbnailKey.self] = newValue }
+    }
+}
+
+struct AssetThumbnail<Placeholder: View>: View {
+    let assetID: String?
+    @ViewBuilder let placeholder: () -> Placeholder
+    @Environment(\.thumbnailProvider) private var provider
+
+    var body: some View {
+        if let provider, let assetID {
+            VisibleThumbnail(provider: provider, assetID: assetID, placeholder: placeholder)
+                .id(assetID)
+        } else {
+            placeholder()
+        }
+    }
+}
+
+private struct VisibleThumbnail<Placeholder: View>: View {
+    @ObservedObject var provider: ThumbnailProvider
+    let assetID: String
+    let placeholder: () -> Placeholder
+    @State private var image: UIImage?
+    @State private var token = UUID()
+    @State private var generation: UUID?
+    @State private var visible = false
+
+    var body: some View {
+        ZStack {
+            if let image, generation == provider.generation {
+                GeometryReader { proxy in
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+                }
+            } else {
+                placeholder()
+            }
+        }
+        .onAppear { visible = true; load() }
+        .onChange(of: provider.generation) { _, _ in if visible { load() } }
+        .onDisappear {
+            visible = false
+            provider.cancel(token)
+            image = nil
+        }
+    }
+
+    private func load() {
+        provider.cancel(token)
+        token = UUID()
+        generation = provider.generation
+        image = nil
+        provider.load(assetID, token: token) { image = $0 }
+    }
+}
+
 @MainActor
 @Observable
 final class LibraryModel {
@@ -22,7 +151,7 @@ final class LibraryModel {
             return
         }
         guard let connection else {
-            countText = "Pair with your PC to see what is not on it yet."
+            countText = "Pair with your server to see what is not on it yet."
             return
         }
         counting = true
@@ -31,9 +160,9 @@ final class LibraryModel {
         let ids = Self.libraryIdentifiers()
         do {
             let known = try await connection.client.knownAssets(key: connection.key, assetIds: ids)
-            countText = "\(known.filter { !$0 }.count) of \(ids.count) items are not on the PC yet."
+            countText = "\(known.filter { !$0 }.count) of \(ids.count) items are not on the server yet."
         } catch {
-            countText = "Could not check with the PC. Make sure it is reachable, then count again."
+            countText = "Could not check with the server. Make sure it is reachable, then count again."
         }
     }
 
@@ -95,7 +224,7 @@ struct LibraryView: View {
                         .buttonStyle(.secondary)
                 }
             }
-            Panel("Not on the PC yet") {
+            Panel("Not on the server yet") {
                 if let countText = model.countText {
                     Text(countText)
                         .font(.title3.weight(.semibold))

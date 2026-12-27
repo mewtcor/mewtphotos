@@ -15,17 +15,17 @@ public enum ServerAddressError: Error, Equatable, Sendable {
     public var userMessage: String {
         switch self {
         case .empty:
-            return "Type the address of your PC, for example 192.168.1.20."
+            return "Type the address of your server, for example 192.168.1.20."
         case .unsupportedScheme:
-            return "This app talks to your PC over plain http on your home network. Remove https:// or any other prefix."
+            return "This app talks to your server over plain http on your home network. Remove https:// or any other prefix."
         case .badHost:
-            return "That does not look like a PC address. Use numbers like 192.168.1.20, or the PC's name."
+            return "That does not look like a server address. Use numbers like 192.168.1.20, or the server's name."
         case .badPort:
             return "The port after the colon must be a number from 1 to 65535. Leave it out to use 8787."
         case .unexpectedPath:
             return "Type only the address, such as 192.168.1.20 or 192.168.1.20:8787, with nothing after it."
         case .badPairingFragment:
-            return "The pairing code in that link is not valid. Type the code from your PC's dashboard instead."
+            return "The pairing code in that link is not valid. Type the code from your server's dashboard instead."
         }
     }
 }

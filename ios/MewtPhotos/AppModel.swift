@@ -50,21 +50,25 @@ final class AppModel {
     /// A short confirmation after a successful action, such as a saved address.
     var noticeText: String?
     var state: PairingState = .unpaired
+    private(set) var pairingScope = UUID()
     /// The photo backup run and its saved record; nil only if the app's storage could not be opened.
     private(set) var backup: BackupModel?
     /// Set after the launch connection check; nil until it has run.
     var connectionText: String?
+    private(set) var connectionCheck: ConnectionCheck?
     /// Latest server status telemetry (free space, stored archive totals, verify state).
     private(set) var serverStatus: ServerStatus?
     /// True while a verify trigger request is in flight or the server reports verifyRunning.
     private(set) var verifying = false
     /// Whether overnight charging Wi-Fi auto-backup (BGProcessingTask) is enabled.
     var autoBackup247Enabled: Bool = BackgroundSyncScheduler.shared.isEnabled
-    /// Timestamp + summary of the last overnight background backup run, if any.
-    private(set) var lastAutoBackupSummary: String? = BackgroundSyncScheduler.shared.lastRunSummaryText
+    private(set) var history = BackupHistory()
+    private(set) var historyUnavailable = false
+    private var lastHistoryWrite: ContinuousClock.Instant?
 
     private let environment: AppEnvironment?
     private var verifyPollTask: Task<Void, Never>?
+    private var statusRefreshID = UUID()
 
     init() {
         do {
@@ -79,9 +83,25 @@ final class AppModel {
 
     var logURL: URL? { environment?.log.fileURL }
 
+    var destination: RunRecord.Destination? { pairedInfo.map(RunRecord.Destination.init) }
+
     var pairedInfo: PairedInfo? {
         if case .paired(let info) = state { return info }
         return nil
+    }
+
+    var serverReachability: BackupPresentation.Server {
+        switch state {
+        case .unpaired: return .unpaired
+        case .needsRepair(let reason): return .repair(reason)
+        case .paired:
+            switch connectionCheck {
+            case .reachable?: return .online
+            case .unreachable?: return .offline
+            case .keyRejected?: return .repair(.keyRejected)
+            case nil: return .unknown
+            }
+        }
     }
 
     var statusText: String {
@@ -104,7 +124,8 @@ final class AppModel {
     func start() async {
         guard let environment else { return }
         let launch = (try? LaunchCounter.next(in: environment.supportDirectory)) ?? 0
-        state = await environment.flow.restore()
+        let restored = await environment.flow.restore()
+        if restored != state { replacePairing(with: restored) }
         let stored = await environment.flow.storageStates()
         let facts = LaunchFacts(
             launch: launch, version: versionText, build: buildText, gitSHA: gitSHAText,
@@ -115,7 +136,10 @@ final class AppModel {
         backup?.refreshPhotoAccess()
         refreshAutoBackupState()
         guard case .paired = state else { return }
-        connectionText = Self.connectionText(await environment.flow.checkConnection())
+        let scope = pairingScope
+        let check = await environment.flow.checkConnection()
+        guard scope == pairingScope else { return }
+        applyConnectionCheck(check)
         await refreshServerStatus()
         await backup?.recount(pairing: self)
         if autoBackup247Enabled && (backup?.photoAccess.canRun == true) {
@@ -130,14 +154,14 @@ final class AppModel {
 
     func refreshAutoBackupState() {
         autoBackup247Enabled = BackgroundSyncScheduler.shared.isEnabled
-        lastAutoBackupSummary = BackgroundSyncScheduler.shared.lastRunSummaryText
     }
 
     /// Restores saved pairing if iOS launched the app headless in the background before SwiftUI `.task` ran.
     func ensureRestoredForBackground() async {
         guard let environment else { return }
         if case .unpaired = state {
-            state = await environment.flow.restore()
+            let restored = await environment.flow.restore()
+            if case .unpaired = state, restored != state { replacePairing(with: restored) }
         }
     }
 
@@ -146,62 +170,140 @@ final class AppModel {
     }
 
     func refreshServerStatus() async {
+        guard case .paired = state else { return }
+        let scope = pairingScope
+        let refreshID = UUID()
+        statusRefreshID = refreshID
         guard let connection = await connection() else {
-            serverStatus = nil
-            verifying = false
-            verifyPollTask?.cancel()
-            verifyPollTask = nil
+            if let environment, case .paired = state {
+                let restored = await environment.flow.restore()
+                guard scope == pairingScope, refreshID == statusRefreshID else { return }
+                if restored != state {
+                    replacePairing(with: restored)
+                    return
+                }
+            }
+            guard scope == pairingScope, refreshID == statusRefreshID else { return }
+            applyConnectionCheck(.unreachable("Check the pairing and Wi-Fi connection."))
             return
         }
-        if let status = try? await connection.client.status(key: connection.key) {
+        do {
+            let status = try await connection.client.status(key: connection.key)
+            guard scope == pairingScope, refreshID == statusRefreshID else { return }
             serverStatus = status
             verifying = status.verifyRunning ?? false
-            connectionText = "Connected to " + status.serverName
+            applyConnectionCheck(.reachable(serverName: status.serverName))
             if verifying {
                 ensureVerifyPolling()
             } else {
                 verifyPollTask?.cancel()
                 verifyPollTask = nil
             }
+        } catch ServerClientError.server(let status, _, _) where status == 401 {
+            guard scope == pairingScope, refreshID == statusRefreshID else { return }
+            applyConnectionCheck(.keyRejected)
+        } catch {
+            guard scope == pairingScope, refreshID == statusRefreshID else { return }
+            applyConnectionCheck(.unreachable("Check that your server is running and reachable on Wi-Fi."))
+        }
+    }
+
+    private func applyConnectionCheck(_ check: ConnectionCheck) {
+        connectionCheck = check
+        connectionText = Self.connectionText(check)
+        if case .reachable = check { return }
+        clearServerStatus()
+        backup?.invalidateServerEvidence()
+    }
+
+    private func clearServerStatus() {
+        serverStatus = nil
+        verifying = false
+        verifyPollTask?.cancel()
+        verifyPollTask = nil
+    }
+
+    private func replacePairing(with newState: PairingState) {
+        pairingScope = UUID()
+        statusRefreshID = UUID()
+        connectionCheck = nil
+        connectionText = nil
+        clearServerStatus()
+        backup?.invalidateServerEvidence(pairingChanged: true)
+        state = newState
+        history = BackupHistory()
+        historyUnavailable = false
+        lastHistoryWrite = nil
+        guard let pairedInfo, let environment else { return }
+        do {
+            history = try BackupHistoryStore(directory: environment.supportDirectory).load(for: pairedInfo)
+        } catch {
+            historyUnavailable = true
+        }
+    }
+
+    func recordHistory(_ event: BackupHistory.Event, scope: UUID) {
+        guard scope == pairingScope, pairedInfo != nil else { return }
+        history.record(event)
+        saveHistory()
+    }
+
+    func confirmedTransfer(_ assetID: String, scope: UUID) {
+        guard scope == pairingScope, pairedInfo != nil, backup?.photoAccess.canRun == true else { return }
+        history.confirmed(assetID)
+        // Coalesce bursts. Stop and final outcome always flush the latest three IDs.
+        if let lastHistoryWrite, lastHistoryWrite.duration(to: .now) < .seconds(2) { return }
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        guard let pairedInfo, let environment else { return }
+        lastHistoryWrite = .now
+        do {
+            try BackupHistoryStore(directory: environment.supportDirectory).save(history, for: pairedInfo)
+            historyUnavailable = false
+        } catch {
+            historyUnavailable = true
         }
     }
 
     private func ensureVerifyPolling() {
         guard verifyPollTask == nil else { return }
         verifyPollTask = Task { @MainActor [weak self] in
-            defer { self?.verifyPollTask = nil }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
                 guard let self, !Task.isCancelled else { return }
-                guard let connection = await self.connection() else {
-                    self.verifying = false
-                    return
-                }
-                if let status = try? await connection.client.status(key: connection.key) {
-                    self.serverStatus = status
-                    self.verifying = status.verifyRunning ?? false
-                    if !self.verifying { return }
-                }
+                await self.refreshServerStatus()
+                if !self.verifying { return }
             }
         }
     }
 
     func triggerServerVerify() async {
-        guard let connection = await connection() else { return }
+        let scope = pairingScope
+        guard let connection = await connection() else {
+            await refreshServerStatus()
+            return
+        }
+        guard scope == pairingScope else { return }
         verifying = true
         errorText = nil
         noticeText = nil
         do {
             _ = try await connection.client.triggerVerify(key: connection.key)
+            guard scope == pairingScope else { return }
             noticeText = "Server SHA-256 verification started."
             await refreshServerStatus()
             if verifying { ensureVerifyPolling() }
         } catch ServerClientError.server(let status, _, let message) where status == 409 {
+            guard scope == pairingScope else { return }
             noticeText = message
             await refreshServerStatus()
         } catch {
+            guard scope == pairingScope else { return }
             verifying = false
             errorText = "Could not start verification on the server. Make sure it is reachable."
+            await refreshServerStatus()
         }
     }
 
@@ -226,7 +328,7 @@ final class AppModel {
     }
 
     func pair() async {
-        guard let environment, !isBusy else { return }
+        guard let environment, !isBusy, backup?.running != true else { return }
         isBusy = true
         errorText = nil
         let result = await environment.flow.pair(addressText: addressText, codeText: codeText)
@@ -235,8 +337,7 @@ final class AppModel {
         codeText = ""
         switch result {
         case .success(let info):
-            connectionText = nil
-            state = .paired(info)
+            replacePairing(with: .paired(info))
         case .failure(let failure):
             errorText = failure.message
         }
@@ -248,7 +349,7 @@ final class AppModel {
                                lastModified: Int64? = nil,
                                done: @escaping @MainActor (String) -> Void) async {
         guard let environment, let connection = await environment.flow.pairedConnection() else {
-            done("This iPhone is not paired with a PC yet.")
+            done("This iPhone is not paired with a server yet.")
             return
         }
         let started = ContinuousClock.now
@@ -256,7 +357,7 @@ final class AppModel {
             let begun = try await connection.client.beginUpload(key: connection.key, filename: filename, mimeType: mimeType,
                                                                 size: size, sha256: sha256, lastModified: lastModified)
             if begun.alreadyStored {
-                done("Already backed up on the PC. Nothing was sent.")
+                done("Already backed up on the server. Nothing was sent.")
                 return
             }
             guard begun.offset < size else {
@@ -273,7 +374,7 @@ final class AppModel {
             BackgroundUploader.shared.send(request, fromFile: source) { status, _ in
                 Task { @MainActor in
                     guard let status, (200..<300).contains(status) else {
-                        done("The upload stopped before the PC had all of it. Tap upload again to resume.")
+                        done("The upload stopped before the server had all of it. Tap upload again to resume.")
                         return
                     }
                     let elapsed = Self.seconds(since: started)
@@ -284,7 +385,7 @@ final class AppModel {
                 }
             }
         } catch {
-            done("Upload failed. Check that the iPhone is on the same Wi-Fi as the PC, then tap upload again.")
+            done("Upload failed. Check that the iPhone is on the same Wi-Fi as the server, then tap upload again.")
         }
     }
 
@@ -297,7 +398,7 @@ final class AppModel {
             if let directory = environment?.supportDirectory {
                 PendingFinish(uploadId: uploadId, sha256: sha256).save(in: directory)
             }
-            return "The PC has not confirmed the file yet. It will be finished the next time Mewt Photos opens."
+            return "The server has not confirmed the file yet. It will be finished the next time Mewt Photos opens."
         }
     }
 
@@ -322,7 +423,7 @@ final class AppModel {
 
     /// Points the saved pairing at another address. The key stays; the PC must still accept it.
     func changeAddress(_ text: String) async {
-        guard let environment, !isBusy else { return }
+        guard let environment, !isBusy, backup?.running != true else { return }
         isBusy = true
         errorText = nil
         noticeText = nil
@@ -330,8 +431,7 @@ final class AppModel {
         isBusy = false
         switch result {
         case .success(let info):
-            connectionText = nil
-            state = .paired(info)
+            replacePairing(with: .paired(info))
             noticeText = "Address saved."
         case .failure(let failure):
             errorText = failure.message
@@ -340,17 +440,16 @@ final class AppModel {
 
     /// Forgets the PC on this iPhone. Pairing again needs a new code from the PC.
     func forget() async {
-        guard let environment else { return }
+        guard let environment, !isBusy, backup?.running != true else { return }
+        isBusy = true
+        defer { isBusy = false }
         verifyPollTask?.cancel()
         verifyPollTask = nil
         BackgroundSyncScheduler.shared.cancelAll(reason: "forgot_server")
         await environment.flow.forget()
-        connectionText = nil
-        serverStatus = nil
-        verifying = false
+        replacePairing(with: .unpaired)
         errorText = nil
         noticeText = nil
-        state = .unpaired
     }
 
     /// The paired PC for a request, or nil when not paired.
@@ -368,7 +467,7 @@ final class AppModel {
         case .reachable(let serverName):
             return "Connected to " + serverName
         case .unreachable(let message):
-            return "Cannot reach your PC right now. " + message
+            return "Cannot reach your server right now. " + message
         case .keyRejected:
             return keyRejectedText
         }
@@ -377,7 +476,7 @@ final class AppModel {
     private static func repairText(_ reason: RepairReason) -> String {
         switch reason {
         case .keyMissing:
-            return "This iPhone lost its pairing key. Pair again with a new code from the PC."
+            return "This iPhone lost its pairing key. Pair again with a new code from the server."
         case .recordUnreadable:
             return "The saved pairing could not be read. Pair again."
         case .keychainError(let status):
@@ -387,5 +486,5 @@ final class AppModel {
         }
     }
 
-    private static let keyRejectedText = "The PC no longer accepts this iPhone. Pair again with a new code from the PC."
+    private static let keyRejectedText = "The server no longer accepts this iPhone. Pair again with a new code from the server."
 }

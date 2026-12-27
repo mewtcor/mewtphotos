@@ -115,6 +115,7 @@ final class BackupModel {
     private(set) var photoAccess: LibraryAccess = .notDetermined
     /// Latest lightweight snapshot of the library (newest first), used by the Library and Backup feeds.
     private(set) var librarySnapshot: [MewtPhotosCore.LibraryItem] = []
+    private(set) var unresolvedParts: Set<String> = []
     /// What Photos returns for the run's fetch, and how many of those are hidden. Shown to diagnose hidden photos.
     private(set) var libraryCounts: (total: Int, hidden: Int)?
     /// How many of this iPhone's photos the PC holds; nil until it has been asked.
@@ -122,6 +123,8 @@ final class BackupModel {
     private(set) var pcCountFailed = false
     /// Which library items the PC holds, and what it is missing; nil until it has been checked (milestone 7).
     private(set) var coverage: Coverage?
+    private(set) var coverageScope: UUID?
+    private(set) var coverageParts: BackupPresentation.Parts = .identifiersOnly
     private(set) var coverageFailed = false
     private(set) var recounting = false
     private(set) var running = false
@@ -138,6 +141,7 @@ final class BackupModel {
     private var activeSendTasks: [UUID: Task<SendResult, Error>] = [:]
     private var pauseTasks: [UUID: Task<Void, Never>] = [:]
     private var lastTelemetryAt: ContinuousClock.Instant?
+    private var evidenceRevision = UUID()
     private let store: RunStore
     private let work: URL
     private let log: RunLog?
@@ -156,45 +160,93 @@ final class BackupModel {
     }
 
     func refreshPhotoAccess() {
-        photoAccess = Self.mapAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        setPhotoAccess(Self.mapAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite)))
     }
 
     func requestPhotoAccess() async {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        photoAccess = Self.mapAuthorization(status)
+        setPhotoAccess(Self.mapAuthorization(status))
+    }
+
+    private func setPhotoAccess(_ access: LibraryAccess) {
+        guard access != photoAccess else { return }
+        photoAccess = access
+        if running && !access.canRun { stop() }
+        librarySnapshot = []
+        unresolvedParts = []
+        libraryCounts = nil
+        inspectedParts = [:]
+        invalidateServerEvidence()
+    }
+
+    func invalidateServerEvidence(pairingChanged: Bool = false) {
+        if pairingChanged { stopMessage = nil }
+        evidenceRevision = UUID()
+        coverageScope = nil
+        coverage = nil
+        coverageFailed = false
+        pcCount = nil
+        pcCountFailed = false
     }
 
     /// Reads photo access, refreshes the library snapshot, and compares coverage with the paired server.
     func recount(pairing: AppModel) async {
         refreshPhotoAccess()
-        guard photoAccess.canRun else {
-            librarySnapshot = []
-            libraryCounts = nil
-            coverage = nil
-            return
-        }
-        guard !recounting else { return }
+        guard photoAccess.canRun, !recounting else { return }
         recounting = true
         defer { recounting = false }
 
-        let (items, _) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
-        librarySnapshot = items
-        libraryCounts = (items.count, items.filter(\.hidden).count)
-
-        guard let connection = await pairing.connection() else {
-            coverage = nil
-            pcCount = nil
-            return
-        }
-        do {
-            let held = try await connection.client.heldAssetIds(key: connection.key)
-            coverage = Coverage.compare(library: items, held: held)
-            coverageFailed = false
-        } catch {
-            coverageFailed = true
+        let scope = pairing.pairingScope
+        await compareCoverage(pairing: pairing)
+        if coverageFailed {
+            pairing.recordHistory(.init(.checkFailed), scope: scope)
+        } else if coverageScope == scope, let coverage {
+            pairing.recordHistory(.init(.checked, coverage: coverage), scope: scope)
         }
         await refreshPCCount(pairing: pairing)
         await pairing.refreshServerStatus()
+    }
+
+    private func compareCoverage(pairing: AppModel, completed: (record: RunRecord, pairs: Set<String>, resumed: Bool)? = nil) async {
+        let scope = pairing.pairingScope
+        let revision = evidenceRevision
+        coverageScope = nil
+        coverageParts = .identifiersOnly
+
+        let (items, pairs, unresolved) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
+        guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+        unresolvedParts = unresolved
+        librarySnapshot = items
+        libraryCounts = (items.count, items.filter(\.hidden).count)
+
+        guard pairing.pairedInfo != nil else { return }
+        guard let connection = await pairing.connection() else {
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            coverage = nil
+            pcCount = nil
+            coverageFailed = true
+            return
+        }
+        do {
+            var held = try await connection.client.heldAssetIds(key: connection.key)
+            let checksPairs = pairing.serverStatus?.pairAssetCheck == true
+            if checksPairs {
+                held = try await connection.client.removingIncompletePairs(from: held, pairs: pairs, key: connection.key)
+            }
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            coverage = Coverage.compare(library: items, held: held)
+            let completedRun = completed.map {
+                BackupPresentation.Parts.afterBackup($0.record, resumed: $0.resumed, plannedPairs: $0.pairs,
+                                                     library: items, currentPairs: pairs)
+            }
+            coverageParts = .afterComparison(hasUnresolved: !unresolved.isEmpty, pairsChecked: checksPairs,
+                                             completedRun: completedRun)
+            coverageScope = scope
+            coverageFailed = false
+        } catch {
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            coverageFailed = true
+        }
     }
 
     /// Lazily reads PHAssetResource metadata for one item when expanded in the UI (zero file export).
@@ -261,16 +313,21 @@ final class BackupModel {
 
     /// Starts a run, or continues the unfinished one. Items the PC already has are skipped by identity.
     func start(pairing: AppModel, isBackgroundTask: Bool = false) async {
-        guard !running else { return }
+        guard !running, !pairing.isBusy, let destination = pairing.destination else { return }
         refreshPhotoAccess()
         guard photoAccess.canRun else {
             stopMessage = photoAccess.message
             return
         }
+        let scope = pairing.pairingScope
+        let revision = evidenceRevision
         guard let connection = await pairing.connection() else {
             stopMessage = "Pair with your server first."
             return
         }
+        guard !running, !pairing.isBusy, scope == pairing.pairingScope, revision == evidenceRevision else { return }
+        let attempt = UUID()
+        pairing.recordHistory(.init(.started, id: attempt, automatic: isBackgroundTask), scope: scope)
         running = true
         isBackgroundRun = isBackgroundTask
         stopRequested = false
@@ -304,10 +361,22 @@ final class BackupModel {
 
         // Always refresh server status so capability flags (like oneShotMetadata and pairAssetCheck) take effect immediately.
         await pairing.refreshServerStatus()
+        func mayPlan() -> Bool {
+            refreshPhotoAccess()
+            guard scope == pairing.pairingScope, revision == evidenceRevision, photoAccess.canRun, !stopRequested else {
+                pairing.recordHistory(.init(.stopped, id: attempt, automatic: isBackgroundTask), scope: scope)
+                return false
+            }
+            return true
+        }
+        guard mayPlan() else { return }
         let useOneShot = pairing.serverStatus?.oneShotMetadata == true
         let serverChecksPairs = pairing.serverStatus?.pairAssetCheck == true
 
-        let (items, paired) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
+        let (items, paired, unresolved) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
+        guard mayPlan() else { return }
+        coverageScope = nil
+        unresolvedParts = unresolved
         librarySnapshot = items
         libraryCounts = (items.count, items.filter(\.hidden).count)
         let flags: [Bool]
@@ -319,9 +388,11 @@ final class BackupModel {
             )
         } catch {
             stopMessage = "Could not check with the server. Make sure it is reachable, then try again."
+            pairing.recordHistory(.init(.failed, id: attempt, automatic: isBackgroundTask), scope: scope)
             await log?.append(.error, code: "backup_check_failed", "knownAssets check failed: \(error.localizedDescription)")
             return
         }
+        guard mayPlan() else { return }
         var known = Set<String>()
         // Servers with `pairAssetCheck` verify both the main and companion files on disk before answering true.
         // Older servers only check the main assetId, so paired items fall back to per-part re-checking there.
@@ -329,7 +400,9 @@ final class BackupModel {
             known.insert(item.assetId)
         }
         let plan = BackupPlanner.plan(items, alreadyOnPC: known)
-        let opened = RunRecord.open(existing: store.load(), plan: plan, at: Date())
+        let existing = store.load()
+        let opened = RunRecord.open(existing: existing, plan: plan, at: Date(), destination: destination)
+        let resumed = existing?.destination == destination && existing?.status != .finished
         record = opened
         let store = self.store
         let runLog = self.log
@@ -398,6 +471,10 @@ final class BackupModel {
                 do {
                     let outcome = try await task.value
                     await MainActor.run {
+                        guard scope == pairing.pairingScope else { return }
+                        if !item.hidden && !unresolved.contains(item.entry.assetId) {
+                            pairing.confirmedTransfer(item.entry.assetId, scope: scope)
+                        }
                         if let currentCoverage = self.coverage {
                             self.coverage = currentCoverage.markingHeld(item.entry.assetId)
                         }
@@ -420,12 +497,13 @@ final class BackupModel {
             },
             maxConcurrency: 6,
             prepareConcurrency: 2)
-        let result = await runner.run(opened, now: Date()) { saved in
+        let result = await runner.run(opened) { saved in
             if saveThrottle.shouldSave(saved) {
                 try? store.save(saved)
             }
             Task { @MainActor in self.record = saved }
         }
+        let endedAt = Date()
         try? store.save(result.record)
         record = result.record
         stopMessage = result.stopMessage
@@ -436,8 +514,14 @@ final class BackupModel {
             "status=\(result.record.status.rawValue) verified=\(totals.verified) onServer=\(totals.alreadyOnPC) failed=\(totals.failed) unavail=\(totals.unavailable) pending=\(totals.pending)"
         )
         await refreshPCCount(pairing: pairing)
-        await refreshCoverage(pairing: pairing)
+        let sameScope = scope == pairing.pairingScope && revision == evidenceRevision && unresolved.isEmpty
+        let staleResume = resumed && !opened.previousSuccessesConfirmed(by: known)
+        await refreshCoverage(pairing: pairing, completed: sameScope ? (result.record, paired, staleResume) : nil)
         await pairing.refreshServerStatus()
+        let confirmed = sameScope && coverageScope == scope && !coverageFailed && coverageParts == .confirmed
+            && coverage?.missing.isEmpty == true && pairing.serverReachability == .online
+        pairing.recordHistory(.ended(id: attempt, run: result.record, automatic: isBackgroundTask,
+                                     confirmed: confirmed, at: endedAt), scope: scope)
     }
 
     private func cancellablePause(seconds: Double) async {
@@ -478,14 +562,16 @@ final class BackupModel {
 
     /// Sends every failed item of the last run again. Unavailable items stay as they are.
     func retryFailed(pairing: AppModel) async {
-        guard !running, var saved = store.load(), saved.retryFailed() > 0 else { return }
+        guard !running, !pairing.isBusy, let destination = pairing.destination,
+              var saved = store.load(), saved.destination == destination, saved.retryFailed() > 0 else { return }
         try? store.save(saved)
         await start(pairing: pairing)
     }
 
     /// Sends one failed item again. The run continues from it, like a Back up now.
     func retry(assetId: String, pairing: AppModel) async {
-        guard !running, var saved = store.load(),
+        guard !running, !pairing.isBusy, let destination = pairing.destination,
+              var saved = store.load(), saved.destination == destination,
               let index = saved.entries.firstIndex(where: { $0.assetId == assetId }), saved.retry(at: index) else { return }
         try? store.save(saved)
         await start(pairing: pairing)
@@ -494,26 +580,28 @@ final class BackupModel {
     /// Asks the PC how many of this iPhone's photos it holds. A failed check keeps the last answer and sets
     /// `pcCountFailed`, so the screen can say the check did not work instead of showing nothing.
     func refreshPCCount(pairing: AppModel) async {
+        let scope = pairing.pairingScope
+        let revision = evidenceRevision
         guard let connection = await pairing.connection() else { return }
         do {
-            pcCount = try await connection.client.storedAssetCount(key: connection.key)
+            let count = try await connection.client.storedAssetCount(key: connection.key)
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            pcCount = count
             pcCountFailed = false
         } catch {
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
             pcCountFailed = true
         }
     }
 
     /// Compares the library with the PC's list of held photos. A failed check keeps the last answer and sets
     /// `coverageFailed`. Photos the PC has that the library no longer has are kept on purpose and only counted.
-    func refreshCoverage(pairing: AppModel) async {
-        guard let connection = await pairing.connection() else { return }
-        let (items, _) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
-        do {
-            coverage = Coverage.compare(library: items, held: try await connection.client.heldAssetIds(key: connection.key))
-            coverageFailed = false
-        } catch {
-            coverageFailed = true
-        }
+    func refreshCoverage(pairing: AppModel, completed: (record: RunRecord, pairs: Set<String>, resumed: Bool)? = nil) async {
+        refreshPhotoAccess()
+        guard photoAccess.canRun, !recounting else { return }
+        recounting = true
+        defer { recounting = false }
+        await compareCoverage(pairing: pairing, completed: completed)
     }
 
     private func stopFlag() -> Bool { stopRequested }
@@ -551,20 +639,28 @@ final class BackupModel {
     /// are included.
     /// The items, plus the identifiers of photos that have a second original (a RAW's JPEG or HEIC). Those are never
     /// skipped as "already on the PC" from the first part alone, so the second part is always checked and sent.
-    nonisolated static func libraryItems() -> (items: [MewtPhotosCore.LibraryItem], paired: Set<String>) {
+    nonisolated static func libraryItems() -> (items: [MewtPhotosCore.LibraryItem], paired: Set<String>, unresolved: Set<String>) {
         var items: [MewtPhotosCore.LibraryItem] = []
         var paired = Set<String>()
+        var unresolved = Set<String>()
         for asset in libraryAssets() {
             let resources = PHAssetResource.assetResources(for: asset)
             let name = resources.first { $0.type == .photo || $0.type == .fullSizePhoto }?.originalFilename
                 ?? resources.first?.originalFilename ?? "item"
             let kind: ItemKind = asset.mediaType == .video ? .video
                 : (asset.mediaSubtypes.contains(.photoLive) ? .livePhoto : .photo)
-            if resources.contains(where: { $0.type == .alternatePhoto || $0.type == .pairedVideo }) { paired.insert(asset.localIdentifier) }
+            let companions = resources.filter { $0.type == .alternatePhoto || $0.type == .pairedVideo }
+            if !companions.isEmpty { paired.insert(asset.localIdentifier) }
+            // The server's pair check can establish only one companion per asset.
+            if !BackupPresentation.Parts.supports(kind: kind, companions: companions.count,
+                                                  hasPairedVideo: companions.first?.type == .pairedVideo,
+                                                  sameFilename: companions.first?.originalFilename == name) {
+                unresolved.insert(asset.localIdentifier)
+            }
             items.append(MewtPhotosCore.LibraryItem(assetId: asset.localIdentifier, fileName: name, kind: kind,
                                      onPhone: true, hidden: asset.isHidden, date: asset.creationDate))
         }
-        return (items, paired)
+        return (items, paired, unresolved)
     }
 
     /// Exports one original to the work folder. Checks the phone's free space first; an original that cannot be
@@ -846,7 +942,7 @@ final class BackupModel {
             case "duplicate":
                 onProgress?(name, 1.0, 0)
                 return .alreadyOnPC
-            default: throw ItemError.failed("The PC did not confirm this photo.")
+            default: throw ItemError.failed("The server did not confirm this photo.")
             }
         } catch let error as ItemError {
             throw error
@@ -855,7 +951,7 @@ final class BackupModel {
         } catch let error as ServerClientError {
             throw mappedFinish(error)
         } catch {
-            throw ItemError.transient("The PC has not confirmed this photo yet. It will be tried again.")
+            throw ItemError.transient("The server has not confirmed this photo yet. It will be tried again.")
         }
     }
 
@@ -882,7 +978,7 @@ final class BackupModel {
         do {
             reply = try ServerClient.decodeUploadResult(from: body)
         } catch {
-            throw ItemError.transient("The PC has not confirmed this photo yet. It will be tried again.")
+            throw ItemError.transient("The server has not confirmed this photo yet. It will be tried again.")
         }
         switch reply.status {
         case "verified":
@@ -892,7 +988,7 @@ final class BackupModel {
             onProgress?(name, 1.0, 0)
             return .alreadyOnPC
         default:
-            throw ItemError.failed("The PC did not confirm this photo.")
+            throw ItemError.failed("The server did not confirm this photo.")
         }
     }
 
@@ -911,7 +1007,7 @@ final class BackupModel {
                 } else if status == 507 {
                     continuation.resume(throwing: ItemError.pcFull)
                 } else if status == 401 {
-                    continuation.resume(throwing: ItemError.failed("The PC no longer accepts this iPhone. Pair again."))
+                    continuation.resume(throwing: ItemError.failed("The server no longer accepts this iPhone. Pair again."))
                 } else if let nsError = error as NSError?,
                           nsError.domain == NSURLErrorDomain,
                           nsError.code == NSURLErrorCancelled {
@@ -929,7 +1025,7 @@ final class BackupModel {
                         || parsed.code == "client_disconnected" || parsed.code == "upload_timeout"
                     continuation.resume(throwing: retryable ? ItemError.transient(parsed.message) : ItemError.failed(parsed.message))
                 } else {
-                    continuation.resume(throwing: ItemError.transient("The PC did not take this photo. It will be tried again."))
+                    continuation.resume(throwing: ItemError.transient("The server did not take this photo. It will be tried again."))
                 }
             }
         }
@@ -939,15 +1035,15 @@ final class BackupModel {
         switch error as? ServerClientError {
         case .server(let status, let code, let message)?:
             if status == 507 { return .pcFull }
-            if status == 401 { return .failed("The PC no longer accepts this iPhone. Pair again.") }
+            if status == 401 { return .failed("The server no longer accepts this iPhone. Pair again.") }
             if status >= 500 || status == 408 || (status == 409 && code == "upload_busy") {
                 return .transient(message)
             }
             return .failed(message)
         case .network(let failure)?:
             return NetworkErrors.isTransient(domain: failure.domain, code: failure.code)
-                ? .transient("Could not reach the PC. It will be tried again.")
-                : .failed("Could not reach the PC.")
+                ? .transient("Could not reach the server. It will be tried again.")
+                : .failed("Could not reach the server.")
         default:
             return .failed("Something went wrong while sending this photo.")
         }
@@ -957,15 +1053,15 @@ final class BackupModel {
         switch error {
         case .server(let status, let code, let message):
             if status == 507 { return .pcFull }
-            if status == 401 { return .failed("The PC no longer accepts this iPhone. Pair again.") }
+            if status == 401 { return .failed("The server no longer accepts this iPhone. Pair again.") }
             if status >= 500 || status == 408 || (status == 409 && code == "upload_busy") {
                 return .transient(message)
             }
             return .failed(message)
         case .network:
-            return .transient("The PC has not confirmed this photo yet. It will be tried again.")
+            return .transient("The server has not confirmed this photo yet. It will be tried again.")
         default:
-            return .failed("The PC did not confirm this photo.")
+            return .failed("The server did not confirm this photo.")
         }
     }
 
@@ -1042,10 +1138,10 @@ struct BackupView: View {
             if let coverage = model.coverage {
                 Panel("Coverage") {
                     if coverage.isVerified {
-                        Callout(text: "Coverage verified: every photo in the library is on the PC.",
+                        Callout(text: "Coverage verified: every photo in the library is on the server.",
                                 systemName: "checkmark.seal.fill", tint: Theme.good)
                     } else {
-                        Callout(text: "\(coverage.missing.count) photos in the library are not on the PC.",
+                        Callout(text: "\(coverage.missing.count) photos in the library are not on the server.",
                                 tint: Theme.warn)
                         ForEach(Array(coverage.missing.prefix(20).enumerated()), id: \.offset) { _, item in
                             Text(item.fileName).font(.footnote).foregroundStyle(Theme.text)
@@ -1056,11 +1152,11 @@ struct BackupView: View {
                                 .foregroundStyle(Theme.muted)
                         }
                     }
-                    Text("The PC holds \(coverage.held) library photos. On the PC but no longer on this iPhone: \(coverage.onPCOnly). Kept on purpose.")
+                    Text("The server holds \(coverage.held) library photos. On the server but no longer on this iPhone: \(coverage.onPCOnly). Kept on purpose.")
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                     if model.coverageFailed {
-                        Callout(text: "Could not check coverage. Make sure the PC is on and reachable, then reopen this screen.")
+                        Callout(text: "Could not check coverage. Make sure the server is on and reachable, then reopen this screen.")
                     }
                 }
             }
@@ -1071,7 +1167,7 @@ struct BackupView: View {
                         .foregroundStyle(Theme.muted)
                     Grid(horizontalSpacing: 10, verticalSpacing: 10) {
                         GridRow {
-                            StatTile(value: record.totals.alreadyOnPC, label: "Already on PC")
+                            StatTile(value: record.totals.alreadyOnPC, label: "Already on server")
                             StatTile(value: record.totals.verified, label: "Verified", tint: Theme.good)
                         }
                         GridRow {
@@ -1085,15 +1181,15 @@ struct BackupView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                     if let pcCount = model.pcCount {
-                        Text("The PC holds \(pcCount) of this iPhone's photos.")
+                        Text("The server holds \(pcCount) of this iPhone's photos.")
                             .foregroundStyle(Theme.text)
                         // The PC should hold at least everything this run counted as backed up.
                         if pcCount < record.totals.verified + record.totals.alreadyOnPC {
-                            Callout(text: "The PC has fewer of these photos than this run counted. Check the PC's backup folder, then run again.")
+                            Callout(text: "The server has fewer of these photos than this run counted. Check the server's backup folder, then run again.")
                         }
                     }
                     if model.pcCountFailed {
-                        Callout(text: "Could not check the PC's count. Make sure the PC is on and reachable, then reopen this screen.")
+                        Callout(text: "Could not check the server's count. Make sure the server is on and reachable, then reopen this screen.")
                     }
                 }
                 if !search.isEmpty {
@@ -1182,8 +1278,8 @@ struct BackupView: View {
     private static func statusText(_ outcome: ItemOutcome) -> String {
         switch outcome {
         case .pending: return "Not reached yet in this run"
-        case .alreadyOnPC: return "Already on the PC"
-        case .verified: return "Verified on the PC"
+        case .alreadyOnPC: return "Already on the server"
+        case .verified: return "Verified on the server"
         case .failed(let reason), .unavailable(let reason): return reason
         }
     }

@@ -212,7 +212,7 @@ struct DiagnosticsView: View {
                     }
                 }
                 Panel("Upload speed test") {
-                    Button("Upload this video to the PC") {
+                    Button("Upload this video to the server") {
                         Task { await model.uploadVideo(pairing: pairing) }
                     }
                     .buttonStyle(.secondary)

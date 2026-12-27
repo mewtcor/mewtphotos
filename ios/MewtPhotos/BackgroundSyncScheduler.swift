@@ -11,8 +11,6 @@ final class BackgroundSyncScheduler {
     static let taskIdentifier = "com.mewtcor.mewtphotos.autobackup"
 
     private static let enabledKey = "mewt.autobackup.enabled"
-    private static let lastRunAtKey = "mewt.autobackup.lastRunAt"
-    private static let lastRunSummaryKey = "mewt.autobackup.lastRunSummary"
 
     private weak var model: AppModel?
     private var registered = false
@@ -30,16 +28,6 @@ final class BackgroundSyncScheduler {
                 cancelAll(reason: "disabled")
             }
         }
-    }
-
-    var lastRunSummaryText: String? {
-        guard let summary = UserDefaults.standard.string(forKey: Self.lastRunSummaryKey) else { return nil }
-        let epoch = UserDefaults.standard.double(forKey: Self.lastRunAtKey)
-        if epoch > 0 {
-            let date = Date(timeIntervalSince1970: epoch)
-            return "\(date.formatted(date: .abbreviated, time: .shortened)) · \(summary)"
-        }
-        return summary
     }
 
     func attach(model: AppModel) {
@@ -102,17 +90,18 @@ final class BackgroundSyncScheduler {
 
         // Ensure pairing state is restored if iOS launched the app headless in the background.
         await model.ensureRestoredForBackground()
+        let scope = model.pairingScope
         backup.refreshPhotoAccess()
 
         guard backup.photoAccess.canRun else {
-            recordOutcome("Skipped (full photo access required)")
+            model.recordHistory(.init(.skippedAccess, automatic: true), scope: scope)
             log(.warn, code: "autobackup_no_photo_access", "background wake skipped: photo access is \(backup.photoAccess)")
             task.setTaskCompleted(success: true)
             return
         }
 
         guard let connection = await model.connection() else {
-            recordOutcome("Skipped (not paired)")
+            model.recordHistory(.init(.failed, automatic: true), scope: scope)
             log(.warn, code: "autobackup_unpaired", "background wake skipped: not paired")
             task.setTaskCompleted(success: true)
             return
@@ -122,12 +111,17 @@ final class BackgroundSyncScheduler {
         do {
             _ = try await connection.client.health()
         } catch {
-            recordOutcome("Server unreachable (not on home Wi-Fi)")
+            model.recordHistory(.init(.skippedOffline, automatic: true), scope: scope)
             log(.info, code: "autobackup_unreachable", "server unreachable on background wake; waiting for next window")
             task.setTaskCompleted(success: true)
             return
         }
 
+        guard scope == model.pairingScope, !backup.running else {
+            model.recordHistory(.init(.skippedBusy, automatic: true), scope: scope)
+            task.setTaskCompleted(success: true)
+            return
+        }
         currentRunExpired = false
         task.expirationHandler = {
             Task { @MainActor in
@@ -139,25 +133,9 @@ final class BackgroundSyncScheduler {
 
         await backup.start(pairing: model, isBackgroundTask: true)
 
-        let expired = currentRunExpired
-        if let record = backup.record {
-            let t = record.totals
-            let suffix = expired ? " (paused by iOS)" : ""
-            let summary = "\(t.verified) verified, \(t.failed) failed\(suffix)"
-            recordOutcome(summary)
-            log(.info, code: "autobackup_finished", "background run ended: \(summary)")
-        } else {
-            recordOutcome(expired ? "Paused by iOS" : "Up to date")
-            log(.info, code: "autobackup_finished", "background run ended with no new record")
-        }
-
-        task.setTaskCompleted(success: !expired)
-    }
-
-    private func recordOutcome(_ summary: String) {
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastRunAtKey)
-        UserDefaults.standard.set(summary, forKey: Self.lastRunSummaryKey)
-        model?.refreshAutoBackupState()
+        task.expirationHandler = nil
+        log(.info, code: "autobackup_finished", "Background attempt ended")
+        task.setTaskCompleted(success: !currentRunExpired)
     }
 
     private func log(_ level: LogLevel, code: String, _ message: String) {

@@ -2,11 +2,13 @@
 // Pure Foundation/SwiftUI; must never import Photos or PhotosUI (enforced by ci.yml).
 import Foundation
 import SwiftUI
+import MewtPhotosCore
 
 // MARK: - UI Models
 
 public enum MewtItemStatus: String {
     case pending
+    case matched, unknown
     case verified
     case failed
     case unavailable
@@ -14,6 +16,8 @@ public enum MewtItemStatus: String {
     public var label: String {
         switch self {
         case .pending: return "Pending"
+        case .matched: return "Matched"
+        case .unknown: return "Unchecked"
         case .verified: return "Verified"
         case .failed: return "Failed"
         case .unavailable: return "Unavailable"
@@ -21,40 +25,7 @@ public enum MewtItemStatus: String {
     }
 }
 
-public enum MewtPhotoAccessState: Equatable {
-    case full
-    case limited
-    case denied
-    case restricted
-    case notDetermined
-
-    public var isFull: Bool { self == .full }
-}
-
-public struct MewtRunSummary: Equatable {
-    public let considered: Int
-    public let alreadyOnServer: Int
-    public let verified: Int
-    public let failed: Int
-    public let unavailable: Int
-    public let finished: Bool
-
-    public init(
-        considered: Int,
-        alreadyOnServer: Int,
-        verified: Int,
-        failed: Int,
-        unavailable: Int,
-        finished: Bool
-    ) {
-        self.considered = considered
-        self.alreadyOnServer = alreadyOnServer
-        self.verified = verified
-        self.failed = failed
-        self.unavailable = unavailable
-        self.finished = finished
-    }
-}
+public typealias MewtPhotoAccessState = LibraryAccess
 
 public struct MewtMediaItem: Identifiable, Hashable {
     public let id: String
@@ -108,6 +79,10 @@ public struct MewtAlertItem: Identifiable, Hashable {
 
 @MainActor
 public protocol MewtPhotosUIDataSource: ObservableObject {
+    var thumbnails: ThumbnailProvider? { get }
+    var history: BackupHistory { get }
+    var historyUnavailable: Bool { get }
+    var runFinishedAt: Date? { get }
     var serverName: String { get }
     var serverAddress: String { get }
     var isPaired: Bool { get }
@@ -120,17 +95,11 @@ public protocol MewtPhotosUIDataSource: ObservableObject {
     var photoAccessState: MewtPhotoAccessState { get }
     var photoAccessMessage: String { get }
 
-    var coverageKnown: Bool { get }
     var isRecounting: Bool { get }
-    var totalLibraryCount: Int { get }
-    var backedUpCount: Int { get }
     var hiddenCount: Int { get }
-    var onServerOnlyCount: Int? { get }
 
     var serverArchiveSizeText: String { get }
-    var serverVerifiedCountText: String { get }
     var serverFreeSpaceText: String { get }
-    var isServerVerifying: Bool { get }
 
     var isBackingUp: Bool { get }
     var activeFileName: String { get }
@@ -139,8 +108,7 @@ public protocol MewtPhotosUIDataSource: ObservableObject {
     var transferSpeedMBps: Double { get }
     var speedSamples: [Double] { get }
 
-    var lastRunSummary: MewtRunSummary? { get }
-    var failedCount: Int { get }
+    var presentation: BackupPresentation { get }
     var stopWarning: String? { get }
     var editsNoticeText: String { get }
 
@@ -148,10 +116,12 @@ public protocol MewtPhotosUIDataSource: ObservableObject {
     var autoBackupStatusText: String { get }
 
     var mediaItems: [MewtMediaItem] { get }
+    var recentItems: [MewtMediaItem] { get }
     var alerts: [MewtAlertItem] { get }
     var logExportURL: URL? { get }
     var appVersionText: String { get }
 
+    func checkConnection()
     func startBackup()
     func stopBackup()
     func retryFailed()
@@ -172,52 +142,69 @@ public protocol MewtPhotosUIDataSource: ObservableObject {
 
 @MainActor
 public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
-    @Published public var serverName: String = "macmini"
+    public var thumbnails: ThumbnailProvider? { nil }
+    public let historyUnavailable = false
+    public let runFinishedAt: Date? = Date().addingTimeInterval(-1800)
+    public var history: BackupHistory {
+        var history = BackupHistory()
+        if let run = presentation.lastRun, let date = runFinishedAt {
+            for item in recentItems.reversed() { history.confirmed(item.id, at: date) }
+            history.record(.init(failed ? .attention : .complete, at: date, automatic: true, totals: run.totals))
+        }
+        return history
+    }
+    @Published public var serverName: String = "mewtMini"
     @Published public var serverAddress: String = "http://192.168.4.48:8787"
     @Published public var isPaired: Bool = true
     @Published public var isPairingBusy: Bool = false
     @Published public var isQRScannerAvailable: Bool = true
-    @Published public var connectionSummary: String = "Connected to macmini"
+    @Published public var connectionSummary: String = "Connected to mewtMini"
     @Published public var pairingErrorText: String? = nil
     @Published public var pairingNoticeText: String? = nil
 
     @Published public var photoAccessState: MewtPhotoAccessState = .full
-    @Published public var photoAccessMessage: String = "Mewt Photos can read your whole library."
+    public var photoAccessMessage: String { photoAccessState.message }
 
-    @Published public var coverageKnown: Bool = true
     @Published public var isRecounting: Bool = false
-    @Published public var totalLibraryCount: Int = 4541
-    @Published public var backedUpCount: Int = 4083
     @Published public var hiddenCount: Int = 0
-    @Published public var onServerOnlyCount: Int? = 14
 
-    @Published public var serverArchiveSizeText: String = "48.1 GB"
-    @Published public var serverVerifiedCountText: String = "7,488 files verified"
-    @Published public var serverFreeSpaceText: String = "105.0 GB"
-    @Published public var isServerVerifying: Bool = false
+    @Published public var serverArchiveSizeText: String = "54.0 GB"
+    @Published public var serverFreeSpaceText: String = "623.7 GB"
 
     @Published public var isBackingUp: Bool = false
     @Published public var activeFileName: String = "IMG_8115.MOV"
-    @Published public var activeItemProgressText: String? = "Item 1 of 458: IMG_8115.MOV"
+    @Published public var activeItemProgressText: String? = "1 of 458 originals sent · Sending original…"
     @Published public var activeFileProgress: Double = 0.58
     @Published public var transferSpeedMBps: Double = 44.2
     @Published public var speedSamples: [Double] = [18, 26, 22, 34, 41, 38, 45, 42, 48, 44]
 
-    @Published public var lastRunSummary: MewtRunSummary? = MewtRunSummary(
-        considered: 4541,
-        alreadyOnServer: 4070,
-        verified: 13,
-        failed: 1,
-        unavailable: 2,
-        finished: true
-    )
-    public var failedCount: Int { lastRunSummary?.failed ?? 0 }
+    @Published public var isServerVerifying = false
+    @Published public var server: BackupPresentation.Server = .online
+    @Published public var failed = false
+    private static let snapshot: Coverage = {
+        let items = (0..<4889).map {
+            LibraryItem(assetId: String($0), fileName: "IMG_\($0).HEIC", kind: .photo,
+                        onPhone: true, hidden: false, date: nil)
+        }
+        return .compare(library: items, held: Set(items.map(\.assetId)))
+    }()
+
+    public var presentation: BackupPresentation {
+        let totals = RunTotals(considered: 4889, alreadyOnPC: 4812, verified: failed ? 76 : 77,
+                               failed: failed ? 1 : 0, unavailable: 0, pending: 0)
+        return BackupPresentation(server: isPaired ? server : .unpaired, access: photoAccessState,
+                                  comparison: isRecounting ? .checking : .current(Self.snapshot, parts: failed ? .missingCompanion : .confirmed),
+                                  transferring: isBackingUp, verifyingArchive: isServerVerifying,
+                                  lastRun: .init(status: .finished, totals: totals, belongsToServer: true),
+                                  storedFiles: 8241)
+    }
+
     @Published public var stopWarning: String? = nil
     public var editsNoticeText: String = "Edited versions of photos are not backed up yet. Only the originals are sent."
     @Published public var autoBackup247Enabled: Bool = true
     public var autoBackupStatusText: String {
         autoBackup247Enabled
-            ? "Armed · iOS runs automatically while charging on home Wi-Fi."
+            ? "Armed · iOS chooses when to run while charging on home Wi-Fi."
             : "Off · Enable for overnight Wi-Fi sync while charging."
     }
 
@@ -228,10 +215,10 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
             fileExtension: "MOV",
             sizeText: "Video",
             dateText: "Today, 12:35",
-            status: .pending,
+            status: .verified,
             resourceParts: ["IMG_8115.MOV · video · 142.8 MB"],
-            destinationSummary: "Not on server yet",
-            shaSummary: "Pending transfer"
+            destinationSummary: "Verified on server",
+            shaSummary: "Confirmed"
         ),
         MewtMediaItem(
             id: "2",
@@ -239,13 +226,13 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
             fileExtension: "HEIC",
             sizeText: "Live Photo",
             dateText: "Nov 24, 18:14",
-            status: .pending,
+            status: .verified,
             resourceParts: [
                 "IMG_8112.HEIC · photo · 4.6 MB",
                 "IMG_8112.MOV · pairedVideo · 3.1 MB"
             ],
-            destinationSummary: "Not on server yet",
-            shaSummary: "Pending transfer"
+            destinationSummary: "Verified on server",
+            shaSummary: "Confirmed"
         ),
         MewtMediaItem(
             id: "4",
@@ -257,39 +244,38 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
             resourceParts: ["IMG_8281.DNG · photo · 41.0 MB"],
             destinationSummary: "Verified on server",
             shaSummary: "Confirmed"
-        ),
-        MewtMediaItem(
-            id: "5",
-            filename: "IMG_8120.MOV",
-            fileExtension: "MOV",
-            sizeText: "Video",
-            dateText: "Oct 20, 23:41",
-            status: .failed,
-            resourceParts: ["IMG_8120.MOV · video · 218.4 MB"],
-            destinationSummary: "Connection dropped while sending.",
-            shaSummary: "Not backed up"
         )
     ]
 
-    @Published public var alerts: [MewtAlertItem] = [
-        MewtAlertItem(
-            id: "a1",
-            title: "1 item failed in last run",
-            detail: "Tap Retry failed to resend IMG_8120.MOV.",
-            isError: true
-        )
-    ]
+    public var recentItems: [MewtMediaItem] { Array(mediaItems.filter { $0.status == .verified }.prefix(3)) }
+
+    @Published public var alerts: [MewtAlertItem] = []
 
     public var logExportURL: URL? = nil
     public var appVersionText: String = "Version 0.1.0 (build 39) · Git dev"
 
-    public init() {}
+    public init(checking: Bool = false, transferring: Bool = false,
+                server: BackupPresentation.Server = .online, failed: Bool = false) {
+        isRecounting = checking
+        isBackingUp = transferring
+        self.server = server
+        self.failed = failed
+        if failed {
+            mediaItems.insert(MewtMediaItem(id: "failed", filename: "IMG_8120.MOV", fileExtension: "MOV",
+                                            sizeText: "Video", dateText: "Oct 20, 23:41", status: .failed,
+                                            resourceParts: ["IMG_8120.MOV"], destinationSummary: "Connection dropped",
+                                            shaSummary: "Unconfirmed"), at: 0)
+            alerts = [.init(id: "failed", title: "One item failed", detail: "Retry IMG_8120.MOV.", isError: true)]
+        }
+    }
+
+    public func checkConnection() { server = .online }
 
     public func startBackup() { isBackingUp = true }
     public func stopBackup() { isBackingUp = false }
     public func retryFailed() { isBackingUp = true }
     public func retryItem(id: String) { isBackingUp = true }
-    public func recountLibrary() {}
+    public func recountLibrary() { isRecounting = true }
     public func requestPhotoAccess() { photoAccessState = .full }
     public func triggerServerVerify() { isServerVerifying = true }
     public func inspectItemIfNeeded(id: String) {}

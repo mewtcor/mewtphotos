@@ -117,7 +117,7 @@ public struct BackupRunner: Sendable {
         public let stopMessage: String?
     }
 
-    public static let pcFullMessage = "The PC's backup drive is full, so the run has stopped. Free up space on the PC, then run again. Items already verified are kept."
+    public static let pcFullMessage = "The server's backup drive is full, so the run has stopped. Free up space on the server, then run again. Items already verified are kept."
     public static let phoneFullMessage = "This iPhone is nearly out of storage, so the run has stopped to keep the phone safe. Free up space, then run again."
 
     private let prepare: Prepare
@@ -152,7 +152,7 @@ public struct BackupRunner: Sendable {
     /// Works through the pending items in order. The record is saved after every item, so a stop or a kill
     /// resumes at the next item that has no outcome. When `maxConcurrency > 1`, exporting/hashing overlaps
     /// with concurrent uploads of small files while large videos still upload exclusively one at a time.
-    public func run(_ start: RunRecord, now: Date, save: @escaping @Sendable (RunRecord) -> Void) async -> RunResult {
+    public func run(_ start: RunRecord, now: Date? = nil, save: @escaping @Sendable (RunRecord) -> Void) async -> RunResult {
         if maxConcurrency > 1 {
             return await runPipelined(start, now: now, save: save)
         }
@@ -192,18 +192,18 @@ public struct BackupRunner: Sendable {
             }
             save(record)
         }
-        if record.finishIfDone(at: now) { save(record) }
+        if record.finishIfDone(at: now ?? Date()) { save(record) }
         return RunResult(record: record, stopMessage: stopMessage)
     }
 
     /// Bounded 2-stage pipeline: one producer exports/hashes up to `maxConcurrency + 1` items (capped by
     /// `maxBufferedBytes` on disk) while up to `maxConcurrency` workers upload small files concurrently
     /// and large files (`>= largeFileThresholdBytes`) exclusively.
-    private func runPipelined(_ start: RunRecord, now: Date, save: @escaping @Sendable (RunRecord) -> Void) async -> RunResult {
+    private func runPipelined(_ start: RunRecord, now: Date?, save: @escaping @Sendable (RunRecord) -> Void) async -> RunResult {
         let pendingIndices = start.entries.indices.filter { start.entries[$0].outcome == .pending }
         guard !pendingIndices.isEmpty else {
             var done = start
-            if done.finishIfDone(at: now) { save(done) }
+            if done.finishIfDone(at: now ?? Date()) { save(done) }
             return RunResult(record: done, stopMessage: nil)
         }
 
@@ -319,7 +319,7 @@ public struct BackupRunner: Sendable {
             }
         }
 
-        return await box.finalize(now: now, save: save)
+        return await box.finalize(now: now ?? Date(), save: save)
     }
 
     /// One item: export, then send, retrying short network problems. The temporary copy is always discarded.

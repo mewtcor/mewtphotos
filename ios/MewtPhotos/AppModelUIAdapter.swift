@@ -10,14 +10,29 @@ import MewtPhotosCore
 final class AppModelUIAdapter: MewtPhotosUIDataSource {
     let objectWillChange = ObservableObjectPublisher()
     private let model: AppModel
+    private let provider = ThumbnailProvider()
+    private var thumbnailScope: UUID?
+    private var thumbnailAccess: LibraryAccess?
+
+    var thumbnails: ThumbnailProvider? { photoAccessState.canRun ? provider : nil }
+    var history: BackupHistory { isPaired ? model.history : BackupHistory() }
+    var historyUnavailable: Bool { model.historyUnavailable }
+    private var visibleRun: RunRecord? {
+        guard let run = model.backup?.record, run.destination == nil || run.destination == model.destination else { return nil }
+        return run
+    }
+    var runFinishedAt: Date? { visibleRun?.finishedAt }
     private var cachedMediaItems: [MewtMediaItem] = []
+    private(set) var recentItems: [MewtMediaItem] = []
     private var cachedAlerts: [MewtAlertItem] = []
+    private var cachedRunTotals: RunTotals?
     private var formattedDateCache: [String: String] = [:]
     private var lastListRebuildAt: ContinuousClock.Instant?
     private var deferredRebuildTask: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
+        refreshRunTotals()
         rebuildDerivedState()
         observeStructuralChanges()
         observeTelemetryChanges()
@@ -34,11 +49,14 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     }
 
     var isPaired: Bool {
-        model.pairedInfo != nil
+        switch model.serverReachability {
+        case .unpaired, .repair: return false
+        case .unknown, .offline, .online: return true
+        }
     }
 
     var isPairingBusy: Bool {
-        model.isBusy
+        model.isBusy || isBackingUp
     }
 
     var isQRScannerAvailable: Bool {
@@ -60,46 +78,42 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     // MARK: - Library & Coverage
 
     var photoAccessState: MewtPhotoAccessState {
-        guard let access = model.backup?.photoAccess else { return .notDetermined }
-        switch access {
-        case .full: return .full
-        case .limited: return .limited
-        case .denied: return .denied
-        case .restricted: return .restricted
-        case .notDetermined: return .notDetermined
-        }
+        model.backup?.photoAccess ?? .notDetermined
     }
 
     var photoAccessMessage: String {
         model.backup?.photoAccess.message ?? LibraryAccess.notDetermined.message
     }
 
-    var coverageKnown: Bool {
-        model.backup?.coverage != nil
+    var presentation: BackupPresentation {
+        let backup = model.backup
+        let comparison = BackupPresentation.Comparison(
+            snapshot: backup?.coverage,
+            scopeMatches: backup?.coverageScope == model.pairingScope,
+            checking: backup?.recounting == true,
+            failed: backup?.coverageFailed == true,
+            parts: backup?.coverageParts ?? .identifiersOnly
+        )
+        let run: BackupPresentation.Run?
+        if let record = visibleRun, let totals = cachedRunTotals {
+            run = BackupPresentation.Run(status: record.status, totals: totals,
+                                         stopReason: backup?.stopMessage,
+                                         belongsToServer: record.destination != nil)
+        } else {
+            run = nil
+        }
+        return BackupPresentation(server: model.serverReachability, access: photoAccessState,
+                                  comparison: comparison, transferring: isBackingUp,
+                                  verifyingArchive: model.verifying || model.serverStatus?.verifyRunning == true,
+                                  lastRun: run, storedFiles: model.serverStatus?.storedFiles)
     }
 
     var isRecounting: Bool {
         model.backup?.recounting ?? false
     }
 
-    var totalLibraryCount: Int {
-        if let counts = model.backup?.libraryCounts { return counts.total }
-        if let record = model.backup?.record { return record.totals.considered }
-        return 0
-    }
-
-    var backedUpCount: Int {
-        if let coverage = model.backup?.coverage { return coverage.held }
-        if let pcCount = model.backup?.pcCount { return pcCount }
-        return 0
-    }
-
     var hiddenCount: Int {
         model.backup?.libraryCounts?.hidden ?? 0
-    }
-
-    var onServerOnlyCount: Int? {
-        model.backup?.coverage?.onPCOnly
     }
 
     // MARK: - Server Archive Metrics
@@ -109,26 +123,9 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         return ItemParts.formatBytes(bytes)
     }
 
-    var serverVerifiedCountText: String {
-        if model.verifying || model.serverStatus?.verifyRunning == true {
-            return "Verifying SHA-256…"
-        }
-        if let files = model.serverStatus?.storedFiles {
-            return "\(files.formatted()) files verified"
-        }
-        if let pcCount = model.backup?.pcCount {
-            return "\(pcCount.formatted()) from this iPhone"
-        }
-        return "SHA-256 verified"
-    }
-
     var serverFreeSpaceText: String {
         guard let free = model.serverStatus?.freeBytes else { return "—" }
         return ItemParts.formatBytes(free)
-    }
-
-    var isServerVerifying: Bool {
-        model.verifying || (model.serverStatus?.verifyRunning ?? false)
     }
 
     // MARK: - Live Transfer Telemetry
@@ -138,14 +135,16 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     }
 
     var activeFileName: String {
-        model.backup?.activeFileName ?? ""
+        guard photoAccessState.canRun else { return "" }
+        return model.backup?.activeFileName ?? ""
     }
 
     var activeItemProgressText: String? {
-        guard let record = model.backup?.record, record.nextPending != nil else { return nil }
-        let done = record.entries.filter { $0.outcome != .pending }.count
-        let phase = model.backup?.activePhaseText ?? "Resumable stream"
-        return "Item \(done + 1) of \(record.entries.count) · \(phase)"
+        guard let backup = model.backup, backup.running else { return nil }
+        if !backup.activeFileName.isEmpty, let totals = cachedRunTotals, totals.considered > 0 {
+            return "\(totals.progressText) · \(backup.activePhaseText)"
+        }
+        return backup.activePhaseText
     }
 
     var activeFileProgress: Double {
@@ -161,23 +160,6 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     }
 
     // MARK: - Run Summary & Safety
-
-    var lastRunSummary: MewtRunSummary? {
-        guard let record = model.backup?.record else { return nil }
-        let totals = record.totals
-        return MewtRunSummary(
-            considered: totals.considered,
-            alreadyOnServer: totals.alreadyOnPC,
-            verified: totals.verified,
-            failed: totals.failed,
-            unavailable: totals.unavailable,
-            finished: record.status == .finished
-        )
-    }
-
-    var failedCount: Int {
-        model.backup?.record?.totals.failed ?? 0
-    }
 
     var stopWarning: String? {
         model.backup?.stopMessage
@@ -196,16 +178,16 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         if !isPaired {
             return "Pair with your server to enable overnight Wi-Fi sync."
         }
-        if !photoAccessState.isFull {
+        if !photoAccessState.canRun {
             return "Full photo access is required for automatic overnight sync."
         }
         if !model.autoBackup247Enabled {
             return "Off · Turn on to sync automatically over home Wi-Fi while charging."
         }
-        if let last = model.lastAutoBackupSummary {
-            return "Armed · Last run: \(last)"
+        if let last = history.lastAutomatic {
+            return "Armed · Last automatic attempt: \(last.date.formatted(date: .abbreviated, time: .shortened)) · \(last.outcome.title)"
         }
-        return "Armed · iOS runs automatically while charging on home Wi-Fi."
+        return "Armed · iOS chooses when to run while charging on home Wi-Fi."
     }
 
     var mediaItems: [MewtMediaItem] {
@@ -262,6 +244,15 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         Task { await model.triggerServerVerify() }
     }
 
+    func checkConnection() {
+        Task {
+            await model.refreshServerStatus()
+            if model.serverReachability == .online, model.backup?.running == false {
+                await model.backup?.recount(pairing: model)
+            }
+        }
+    }
+
     func inspectItemIfNeeded(id: String) {
         model.backup?.inspectResourceParts(assetId: id)
     }
@@ -289,12 +280,16 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     }
 
     func onBecameActive() {
+        provider.invalidate()
         model.backup?.refreshPhotoAccess()
+        if model.backup?.running == false && model.backup?.recounting == false {
+            model.backup?.invalidateServerEvidence()
+        }
         Task {
             await model.retryPendingFinish()
             if case .paired = model.state {
                 await model.refreshServerStatus()
-                if model.backup?.running != true && model.backup?.coverage == nil {
+                if model.backup?.running != true && model.serverReachability == .online {
                     await model.backup?.recount(pairing: model)
                 }
             }
@@ -305,7 +300,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         if !(model.backup?.isBackgroundRun ?? false) {
             model.backup?.stop()
         }
-        if model.autoBackup247Enabled && isPaired && photoAccessState.isFull {
+        if model.autoBackup247Enabled && isPaired && photoAccessState.canRun {
             BackgroundSyncScheduler.shared.scheduleNext(reason: "entered_background")
         }
     }
@@ -315,8 +310,15 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     /// Watches structural state that affects the library list or alerts, rebuilding derived arrays
     /// only when those actually change (never on high-frequency upload progress ticks).
     private func observeStructuralChanges() {
+        if thumbnailScope != model.pairingScope || thumbnailAccess != photoAccessState {
+            thumbnailScope = model.pairingScope
+            thumbnailAccess = photoAccessState
+            provider.invalidate()
+        }
         withObservationTracking {
             _ = model.state
+            _ = model.pairingScope
+            _ = model.connectionCheck
             _ = model.isBusy
             _ = model.errorText
             _ = model.noticeText
@@ -324,14 +326,16 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
             _ = model.serverStatus
             _ = model.verifying
             _ = model.autoBackup247Enabled
-            _ = model.lastAutoBackupSummary
             if let backup = model.backup {
                 _ = backup.photoAccess
                 _ = backup.libraryCounts
                 _ = backup.librarySnapshot
+                _ = backup.unresolvedParts
                 _ = backup.pcCount
                 _ = backup.pcCountFailed
                 _ = backup.coverage
+                _ = backup.coverageScope
+                _ = backup.coverageParts
                 _ = backup.coverageFailed
                 _ = backup.record
                 _ = backup.stopMessage
@@ -342,6 +346,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.refreshRunTotals()
                 self.scheduleDerivedStateRebuild()
                 self.objectWillChange.send()
                 self.observeStructuralChanges()
@@ -353,7 +358,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     /// actively finishing multiple photos per second so the Main Thread stays smooth and cool.
     private func scheduleDerivedStateRebuild() {
         let isRunning = model.backup?.running ?? false
-        guard isRunning else {
+        guard isRunning, photoAccessState.canRun else {
             deferredRebuildTask?.cancel()
             deferredRebuildTask = nil
             rebuildDerivedState()
@@ -387,6 +392,8 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     /// Watches high-frequency live transfer telemetry without rebuilding or sorting the 4,500+ item list.
     private func observeTelemetryChanges() {
         withObservationTracking {
+            _ = model.history
+            _ = model.historyUnavailable
             if let backup = model.backup {
                 _ = backup.activeFileName
                 _ = backup.activePhaseText
@@ -413,27 +420,43 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
 
     private func rebuildDerivedState() {
         cachedMediaItems = buildMediaItems()
+        recentItems = history.recent.compactMap { transfer in
+            guard model.backup?.librarySnapshot.contains(where: { $0.assetId == transfer.assetID && !$0.hidden }) == true
+            else { return nil }
+            return cachedMediaItems.first { $0.id == transfer.assetID }
+        }
         cachedAlerts = buildAlerts()
     }
 
+    private func refreshRunTotals() {
+        cachedRunTotals = visibleRun?.totals
+    }
+
     private func buildMediaItems() -> [MewtMediaItem] {
-        guard let backup = model.backup else { return [] }
-        let missingIds = Set(backup.coverage?.missing.map(\.assetId) ?? [])
-        let hasCoverage = backup.coverage != nil
+        guard let backup = model.backup, backup.photoAccess.canRun else {
+            formattedDateCache.removeAll()
+            return []
+        }
+        let hasCoverage = presentation.matchedCount != nil
+        let missingIds = Set(hasCoverage ? backup.coverage?.missing.map(\.assetId) ?? [] : [])
+        let runInScope = visibleRun?.destination != nil
         var outcomeByAsset: [String: ItemOutcome] = [:]
-        if let entries = backup.record?.entries {
+        if let entries = visibleRun?.entries {
             for entry in entries {
                 outcomeByAsset[entry.assetId] = entry.outcome
             }
         }
 
-        if !backup.librarySnapshot.isEmpty {
+        if backup.libraryCounts != nil {
             let mapped = backup.librarySnapshot.map { item -> MewtMediaItem in
                 let outcome = outcomeByAsset[item.assetId]
-                let (status, destination, sha) = Self.describe(
+                let (status, destination, sha) = backup.unresolvedParts.contains(item.assetId)
+                    ? (MewtItemStatus.unavailable, "Missing or unsupported companion files", "Parts unconfirmed")
+                    : Self.describe(
                     outcome: outcome,
                     hasCoverage: hasCoverage,
-                    isMissing: missingIds.contains(item.assetId)
+                    isMissing: missingIds.contains(item.assetId),
+                    runInScope: runInScope
                 )
                 let ext = ((item.fileName as NSString).pathExtension.uppercased())
                 let kindLabel: String = {
@@ -464,9 +487,10 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         }
 
         // Fallback before first recount: show entries from the saved RunRecord if one exists.
-        guard let entries = backup.record?.entries else { return [] }
+        guard runInScope, let entries = visibleRun?.entries else { return [] }
         return entries.map { entry in
-            let (status, destination, sha) = Self.describe(outcome: entry.outcome, hasCoverage: false, isMissing: false)
+            let (status, destination, sha) = Self.describe(outcome: entry.outcome, hasCoverage: false,
+                                                          isMissing: false, runInScope: runInScope)
             let ext = (entry.fileName as NSString).pathExtension.uppercased()
             let dateText = cachedDateText(assetId: entry.assetId, date: entry.date)
             let parts = backup.inspectedParts[entry.assetId] ?? [entry.fileName]
@@ -491,17 +515,20 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
             list.append(MewtAlertItem(id: "stop", title: "Backup stopped", detail: stopMessage, isError: true))
         }
 
-        if let record = model.backup?.record {
-            let totals = record.totals
+        if let record = visibleRun, let totals = cachedRunTotals {
             if totals.failed > 0 {
-                let sample = record.entries.compactMap { entry -> String? in
+                let sample = record.entries.lazy.compactMap { entry -> String? in
                     if case .failed = entry.outcome { return entry.fileName }
                     return nil
                 }.prefix(4).joined(separator: ", ")
+                let advice = presentation.actions.contains(.retryFailed)
+                    ? "Use Retry failed on the Backup screen."
+                    : "Check the selected server, then use Back up now to check the originals again."
+                let canShowNames = photoAccessState.canRun && !sample.isEmpty
                 list.append(MewtAlertItem(
                     id: "failed",
                     title: "\(totals.failed) item\(totals.failed == 1 ? "" : "s") failed in last run",
-                    detail: sample.isEmpty ? "Tap Retry failed to resend." : "\(sample). Tap Retry failed to resend.",
+                    detail: canShowNames ? "\(sample). \(advice)" : advice,
                     isError: true
                 ))
             }
@@ -513,7 +540,8 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
                     isError: false
                 ))
             }
-            if let pcCount = model.backup?.pcCount, pcCount < totals.verified + totals.alreadyOnPC {
+            if record.destination != nil, model.backup?.pcCountFailed == false,
+               let pcCount = model.backup?.pcCount, pcCount < totals.verified + totals.alreadyOnPC {
                 list.append(MewtAlertItem(
                     id: "mismatch",
                     title: "Server count is lower than last run",
@@ -557,36 +585,47 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         case .failed: return 0
         case .pending: return 1
         case .unavailable: return 2
-        case .verified: return 3
+        case .unknown: return 3
+        case .matched: return 4
+        case .verified: return 5
         }
     }
 
     private static func describe(
         outcome: ItemOutcome?,
         hasCoverage: Bool,
-        isMissing: Bool
+        isMissing: Bool,
+        runInScope: Bool
     ) -> (MewtItemStatus, String, String) {
-        // Live server coverage is the source of truth for whether an item is currently held on disk.
+        if runInScope, case .failed(let reason)? = outcome {
+            return (.failed, "Last run: " + reason, "Failed in last run")
+        }
+        if runInScope, case .unavailable(let reason)? = outcome {
+            return (.unavailable, "Last run: " + reason, "Skipped in last run")
+        }
+        if runInScope, outcome == .pending {
+            return (.pending, "Waiting to transfer", "Pending")
+        }
         if hasCoverage && !isMissing {
-            return (.verified, "Held on server (verified on disk)", "Verified")
+            if runInScope, outcome == .verified {
+                return (.verified, "Verified in the last run on this server", "Identifier still matched")
+            }
+            return (.matched, "Library identifier matched on server", "Original parts unchecked")
+        }
+        if hasCoverage && isMissing {
+            return (.pending, "Not currently found on server", "Pending")
         }
         if let outcome {
             switch outcome {
-            case .failed(let reason):
-                return (.failed, reason, "Not backed up")
-            case .unavailable(let reason):
-                return (.unavailable, reason, "Skipped")
+            case .failed, .unavailable: break
             case .verified:
-                return hasCoverage ? (.pending, "Not currently found on server", "Pending") : (.verified, "Verified in last run", "Verified")
+                return (.unknown, "Verified in last run", "Current coverage unchecked")
             case .alreadyOnPC:
-                return hasCoverage ? (.pending, "Not currently found on server", "Pending") : (.verified, "Already on server", "Verified")
+                return (.unknown, "Already on server in last run", "Current coverage unchecked")
             case .pending:
-                return (.pending, "Waiting to transfer", "Pending")
+                return (.unknown, "Pending in last run", "Current coverage unchecked")
             }
         }
-        if hasCoverage && isMissing {
-            return (.pending, "Not on server yet", "Pending")
-        }
-        return (.pending, "Recount or pair to check server status", "Unchecked")
+        return (.unknown, "Recount or pair to check server status", "Unchecked")
     }
 }

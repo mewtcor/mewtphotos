@@ -129,7 +129,7 @@ public actor PairingFlow {
         let code = typedCode.isEmpty ? (address.pairingCode ?? "") : typedCode
         guard !code.isEmpty else {
             await log.append(.warn, code: "pair_rejected_input", "no pairing code given")
-            return .failure(PairFailure(message: "Enter the pairing code shown on the PC dashboard."))
+            return .failure(PairFailure(message: "Enter the pairing code shown on the server dashboard."))
         }
         await log.register(secret: code)
         await log.register(secret: code.uppercased())
@@ -148,7 +148,7 @@ public actor PairingFlow {
         if case .failed(let status) = keys.save(paired.key) {
             await log.append(.error, code: "key_save_failed", "saving the device key failed, status \(status)")
             return .failure(PairFailure(message:
-                "The PC accepted the code but this iPhone could not store the key. Pair again with a fresh code from the PC dashboard."))
+                "The server accepted the code but this iPhone could not store the key. Pair again with a fresh code from the server dashboard."))
         }
 
         var serverName = address.display
@@ -166,7 +166,7 @@ public actor PairingFlow {
             _ = keys.delete()
             await log.append(.error, code: "record_save_failed", "saving the pairing record failed; the key was removed")
             return .failure(PairFailure(message:
-                "Pairing worked but this iPhone could not save it. Pair again with a fresh code from the PC dashboard."))
+                "Pairing worked but this iPhone could not save it. Pair again with a fresh code from the server dashboard."))
         }
         await log.append(.info, code: "paired", "paired with \(address.display)")
         return .success(Self.info(record))
@@ -178,7 +178,7 @@ public actor PairingFlow {
     /// the new address still accepts this iPhone; otherwise the saved pairing is left as it was.
     public func changeAddress(_ addressText: String) async -> Result<PairedInfo, PairFailure> {
         guard case .record(let record) = store.load(), case .found(let key) = keys.load() else {
-            return .failure(PairFailure(message: "This iPhone is not paired with a PC yet."))
+            return .failure(PairFailure(message: "This iPhone is not paired with a server yet."))
         }
         let address: ServerAddress
         switch ServerAddress.parse(addressText) {
@@ -199,8 +199,8 @@ public actor PairingFlow {
             await log.append(.info, code: "address_changed", "now paired with \(address.display)")
             return .success(Self.info(updated))
         } catch ServerClientError.server(let status, _, _) where status == 401 {
-            await log.append(.warn, code: "address_key_rejected", "the PC at \(address.display) does not accept this key (401)")
-            return .failure(PairFailure(message: "That PC does not accept this iPhone. Forget it and pair again with a code from that PC."))
+            await log.append(.warn, code: "address_key_rejected", "the server at \(address.display) does not accept this key (401)")
+            return .failure(PairFailure(message: "That server does not accept this iPhone. Forget it and pair again with a code from that server."))
         } catch {
             return .failure(await failure(for: error, networkCode: "address_check_failed", otherCode: "address_check_failed"))
         }
@@ -212,7 +212,7 @@ public actor PairingFlow {
             await log.append(.error, code: "forget_key_failed", "removing the device key failed, status \(status)")
         }
         try? store.clear()
-        await log.append(.info, code: "forgot", "forgot the paired PC")
+        await log.append(.info, code: "forgot", "forgot the paired server")
     }
 
     // ---- connection ----
@@ -230,11 +230,11 @@ public actor PairingFlow {
     public func checkConnection() async -> ConnectionCheck {
         guard case .record(let record) = store.load(), let address = record.validAddress else {
             await log.append(.warn, code: "connection_failed", "no usable pairing record")
-            return .unreachable("This iPhone is not paired with a PC yet.")
+            return .unreachable("This iPhone is not paired with a server yet.")
         }
         guard case .found(let key) = keys.load() else {
             await log.append(.warn, code: "connection_failed", "no device key available")
-            return .unreachable("The key for this PC is missing. Pair again with a fresh code.")
+            return .unreachable("The key for this server is missing. Pair again with a fresh code.")
         }
         await log.register(secret: key.revealForAuthorization())
         let client = ServerClient(base: address.baseURL, transport: transport)
@@ -293,7 +293,7 @@ public actor PairingFlow {
             await log.append(.warn, code: networkCode,
                              "domain \(failure.domain) code \(failure.code) underlying \(failure.underlyingCode.map { String($0) } ?? "none")")
             return PairFailure(message:
-                "Could not reach your PC. Check that the iPhone is on the same Wi-Fi as the PC, that the MewtPhotos PC app is running, that Windows Firewall allows MewtPhotos, and that Local Network access is on for Mewt Photos in Settings.")
+                "Could not reach your server. Check that the iPhone is on the same Wi-Fi as the server, that the Mewt Photos server is running, that its firewall allows Mewt Photos, and that Local Network access is on for Mewt Photos in Settings.")
         case .unexpectedResponse(let message), .invalidInput(let message):
             await log.append(.warn, code: otherCode, "unexpected: \(message)")
             return PairFailure(message: message)

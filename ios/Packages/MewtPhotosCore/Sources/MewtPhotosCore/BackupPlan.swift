@@ -64,7 +64,7 @@ public enum ItemOutcome: Codable, Equatable, Sendable {
 }
 
 /// The totals shown at the end of a run (REP-02): considered = already on PC + verified + failed + unavailable.
-public struct RunTotals: Equatable, Sendable {
+public struct RunTotals: Codable, Equatable, Sendable {
     public let considered: Int
     public let alreadyOnPC: Int
     public let verified: Int
@@ -101,12 +101,19 @@ public struct RunTotals: Equatable, Sendable {
         alreadyOnPC + verified + failed + unavailable + pending == considered
     }
 
+    /// Whole-run progress. Only originals the server confirmed count as sent.
+    public var progressText: String {
+        let sent = "\(verified) of \(considered - alreadyOnPC) originals sent"
+        let problems = failed + unavailable
+        return problems == 0 ? sent : "\(sent) · \(problems) not sent"
+    }
+
     /// True once nothing is left pending: the run has finished and the totals are final.
     public var finished: Bool { pending == 0 }
 
     /// Compares the verified count with the PC's own count. Nil when they agree; otherwise a sentence to show.
     public func pcMismatch(pcVerifiedCount: Int) -> String? {
         guard pcVerifiedCount != verified else { return nil }
-        return "The PC reports \(pcVerifiedCount) items verified from this phone; this run counted \(verified). Check the failed list and run again."
+        return "The server reports \(pcVerifiedCount) items verified from this phone; this run counted \(verified). Check the failed list and run again."
     }
 }

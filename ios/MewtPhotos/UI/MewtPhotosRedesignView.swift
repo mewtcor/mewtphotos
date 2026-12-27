@@ -2,12 +2,13 @@
 // Pure SwiftUI/UIKit; must never import Photos or PhotosUI (enforced by ci.yml).
 import SwiftUI
 import UIKit
+import MewtPhotosCore
 
 // MARK: - Root Redesigned Shell
 
 public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, ScannerContent: View, DiagnosticsContent: View>: View {
     @ObservedObject private var dataSource: DataSource
-    @AppStorage("mewt.ui.theme") private var themeRaw: String = MewtTheme.obsidian.rawValue
+    @AppStorage("mewt.ui.theme") private var themeRaw: String = MewtTheme.boreal.rawValue
     @AppStorage("mewt.ui.accent") private var accentRaw: String = MewtAccent.cyan.rawValue
     @Environment(\.scenePhase) private var scenePhase
 
@@ -22,7 +23,7 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
     private let diagnosticsBuilder: () -> DiagnosticsContent
 
     private var activeTheme: MewtTheme {
-        MewtTheme(rawValue: themeRaw) ?? .obsidian
+        MewtTheme(rawValue: themeRaw) ?? .boreal
     }
 
     private var accent: MewtAccent {
@@ -45,16 +46,20 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            ObsidianBackground(accent: accent)
+            MewtBackground(appearance: activeTheme)
 
             ScrollView(showsIndicators: false) {
                 Group {
                     switch selectedTab {
                     case .backup:
-                        BackupBentoTab(
+                        BackupTab(
                             dataSource: dataSource,
                             accent: accent,
-                            hasUnreadAlerts: $hasUnreadAlerts,
+                            appearance: activeTheme,
+                            toggleAppearance: {
+                                themeRaw = (activeTheme == .boreal ? MewtTheme.borealNight : .boreal).rawValue
+                            },
+                            hasUnreadAlerts: hasUnreadAlerts,
                             expandedItemID: $expandedItemID,
                             onOpenAlerts: {
                                 hasUnreadAlerts = false
@@ -87,13 +92,16 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
-                .padding(.bottom, 108)
+                .padding(.bottom, 16)
             }
+            .id(selectedTab)
             .scrollDismissesKeyboard(.interactively)
-
-            FloatingGlassDock(selectedTab: $selectedTab, accent: accent)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                FloatingGlassDock(selectedTab: $selectedTab, accent: accent)
+            }
         }
         .environment(\.mewtTheme, palette)
+        .environment(\.thumbnailProvider, dataSource.thumbnails)
         .preferredColorScheme(activeTheme.colorScheme)
         .onChange(of: dataSource.alerts) { _, alerts in
             if !alerts.isEmpty { hasUnreadAlerts = true }
@@ -110,7 +118,7 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
             AlertsSheetView(alerts: dataSource.alerts, accent: accent)
                 .environment(\.mewtTheme, palette)
                 .preferredColorScheme(activeTheme.colorScheme)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingQRScanner) {
@@ -147,451 +155,22 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
     }
 }
 
-// MARK: - Tab 1: Backup Bento
-
-private struct BackupBentoTab<DataSource: MewtPhotosUIDataSource>: View {
-    @ObservedObject var dataSource: DataSource
-    let accent: MewtAccent
-    @Binding var hasUnreadAlerts: Bool
-    @Binding var expandedItemID: String?
-    let onOpenAlerts: () -> Void
-    let onOpenQR: () -> Void
-    let onSelectTab: (MewtTab) -> Void
-    @Environment(\.mewtTheme) private var theme
-
-    private var coverageKnownAndReady: Bool {
-        dataSource.isPaired && dataSource.photoAccessState.isFull && dataSource.coverageKnown
-    }
-
-    private var remainingCount: Int {
-        guard coverageKnownAndReady else {
-            return dataSource.totalLibraryCount
-        }
-        return max(0, dataSource.totalLibraryCount - dataSource.backedUpCount)
-    }
-
-    private var heroBorderTint: Color? {
-        guard coverageKnownAndReady, !dataSource.isBackingUp else { return nil }
-        if dataSource.failedCount > 0 {
-            return theme.err.opacity(theme.isLight ? 0.40 : 0.30)
-        }
-        if remainingCount > 0 {
-            return theme.warn.opacity(theme.isLight ? 0.42 : 0.28)
-        }
-        return nil
-    }
-
-    private var coverageSubtitle: String {
-        if !dataSource.isPaired {
-            return "Pair with your server to check coverage"
-        }
-        if !dataSource.photoAccessState.isFull {
-            return "Full photo access is required to measure coverage"
-        }
-        if !dataSource.coverageKnown {
-            return dataSource.isRecounting ? "Checking coverage with \(dataSource.serverName)…" : "Tap Recount to check what is on \(dataSource.serverName)"
-        }
-        if remainingCount == 0 && dataSource.failedCount == 0 {
-            return "Coverage verified: every library item is on \(dataSource.serverName)"
-        }
-        if dataSource.failedCount > 0 && !dataSource.isBackingUp {
-            let pendingOnly = max(0, remainingCount - dataSource.failedCount)
-            if pendingOnly > 0 {
-                return "\(dataSource.failedCount) failed, \(pendingOnly) waiting to sync to \(dataSource.serverName)"
-            }
-            return "\(dataSource.failedCount) item\(dataSource.failedCount == 1 ? "" : "s") failed to sync to \(dataSource.serverName)"
-        }
-        return "\(remainingCount) original\(remainingCount == 1 ? "" : "s") not on \(dataSource.serverName)"
-    }
-
-    var body: some View {
-        VStack(spacing: 14) {
-            // 1. Top Header
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Local Wi-Fi Archive")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(theme.textSecondary)
-                    Text("Mewt Photos")
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(theme.textPrimary)
-                }
-
-                Spacer()
-
-                Button { onSelectTab(.server) } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(dataSource.isPaired ? theme.okDot : theme.warnDot)
-                            .frame(width: 6, height: 6)
-                        Text(dataSource.isPaired ? dataSource.serverName : "Unpaired")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .frame(minHeight: 34)
-                    .foregroundStyle(dataSource.isPaired ? theme.ok : theme.warn)
-                    .background(
-                        Capsule()
-                            .fill(dataSource.isPaired ? theme.okSoft : theme.warnSoft)
-                    )
-                    .overlay(Capsule().stroke(theme.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-
-                Button(action: onOpenAlerts) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "bell")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(theme.textSecondary)
-                            .frame(width: 38, height: 38)
-                            .background(Circle().fill(theme.surface))
-                            .overlay(Circle().stroke(theme.border, lineWidth: 1))
-
-                        if hasUnreadAlerts && !dataSource.alerts.isEmpty {
-                            Circle()
-                                .fill(theme.accentColor)
-                                .frame(width: 7, height: 7)
-                                .shadow(color: theme.accentColor, radius: 5)
-                                .offset(x: -6, y: 6)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Alerts")
-            }
-
-            // Photo Access Guard Banner (when not full access)
-            if !dataSource.photoAccessState.isFull {
-                PhotoAccessBanner(
-                    state: dataSource.photoAccessState,
-                    message: dataSource.photoAccessMessage,
-                    accent: accent,
-                    onAllowAccess: { dataSource.requestPhotoAccess() }
-                )
-            }
-
-            // Stop / Error Safety Banner (phone low storage, server full, connection dropped, etc.)
-            if let warning = dataSource.stopWarning {
-                AlertBannerCard(title: "Backup notice", detail: warning, isError: true)
-            }
-
-            // 2. Hero Metric Bento Card (Option A: Segmented Status Bar)
-            GlassCard(activeGlow: theme.accentGlow, borderTint: heroBorderTint) {
-                VStack(spacing: 14) {
-                    CoverageStatusHero(
-                        backedUpCount: dataSource.backedUpCount,
-                        totalCount: dataSource.totalLibraryCount,
-                        failedCount: dataSource.failedCount,
-                        known: coverageKnownAndReady,
-                        isBackingUp: dataSource.isBackingUp,
-                        isRecounting: dataSource.isRecounting,
-                        subtitle: coverageSubtitle
-                    )
-
-                    if dataSource.isBackingUp {
-                        VStack(spacing: 8) {
-                            HStack {
-                                Text(dataSource.activeFileName.isEmpty ? "Preparing next original…" : dataSource.activeFileName)
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(theme.textPrimary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(String(format: "%.1f MB/s", dataSource.transferSpeedMBps))
-                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(theme.accentColor)
-                            }
-
-                            TransferSparkline(samples: dataSource.speedSamples, accent: accent)
-
-                            HStack {
-                                Text(dataSource.activeItemProgressText ?? "Resumable stream · SHA-256 disk verify")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(theme.textMuted)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("\(Int((dataSource.activeFileProgress * 100).rounded()))%")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(theme.textSecondary)
-                            }
-
-                            Text("Keep this screen open. Your iPhone stays awake while the backup runs.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.textSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(theme.surfaceInner)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(theme.border, lineWidth: 1)
-                        )
-                    } else {
-                        HStack(spacing: 10) {
-                            MiniBentoTile(
-                                label: "Server Archive",
-                                value: dataSource.serverArchiveSizeText,
-                                subtitle: dataSource.serverVerifiedCountText,
-                                subtitleColor: theme.ok
-                            )
-                            MiniBentoTile(
-                                label: "Server Disk Free",
-                                value: dataSource.serverFreeSpaceText,
-                                subtitle: "\(dataSource.hiddenCount) hidden items",
-                                subtitleColor: theme.textMuted
-                            )
-                        }
-                    }
-
-                    if let onServerOnly = dataSource.onServerOnlyCount, onServerOnly > 0 {
-                        Text("On \(dataSource.serverName) but no longer on this iPhone: \(onServerOnly) (kept on purpose).")
-                            .font(.system(size: 11))
-                            .foregroundStyle(theme.textMuted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-
-            // 3. Quick Actions Row
-            HStack(spacing: 8) {
-                QuickActionPill(
-                    title: dataSource.isBackingUp ? "Stop" : "Back up",
-                    systemImage: dataSource.isBackingUp ? "stop.fill" : "arrow.up.circle.fill",
-                    accent: accent,
-                    isPrimary: true,
-                    isDisabled: !dataSource.isPaired || !dataSource.photoAccessState.isFull,
-                    badgeCount: (!dataSource.isBackingUp && coverageKnownAndReady) ? remainingCount : 0
-                ) {
-                    if dataSource.isBackingUp {
-                        dataSource.stopBackup()
-                    } else {
-                        dataSource.startBackup()
-                    }
-                }
-
-                QuickActionPill(
-                    title: dataSource.isRecounting ? "Checking" : "Recount",
-                    systemImage: "arrow.clockwise",
-                    accent: accent,
-                    isDisabled: dataSource.isRecounting || dataSource.isBackingUp
-                ) {
-                    dataSource.recountLibrary()
-                }
-
-                QuickActionPill(
-                    title: "Pair QR",
-                    systemImage: "qrcode.viewfinder",
-                    accent: accent,
-                    isDisabled: !dataSource.isQRScannerAvailable
-                ) {
-                    onOpenQR()
-                }
-
-                QuickActionPill(
-                    title: dataSource.isServerVerifying ? "Verifying" : "Verify",
-                    systemImage: "checkmark.shield",
-                    accent: accent,
-                    isDisabled: !dataSource.isPaired || dataSource.isServerVerifying
-                ) {
-                    dataSource.triggerServerVerify()
-                }
-            }
-
-            // Retry Failed Banner (when failures exist and not actively running)
-            if dataSource.failedCount > 0 && !dataSource.isBackingUp {
-                Button {
-                    dataSource.retryFailed()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.clockwise.circle.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(theme.err)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Retry \(dataSource.failedCount) failed item\(dataSource.failedCount == 1 ? "" : "s")")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                            Text("Unavailable items stay untouched; failed transfers resume cleanly.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.textSecondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(theme.err)
-                    }
-                    .padding(14)
-                    .frame(minHeight: 50)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(theme.errSoft))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(theme.err.opacity(0.28), lineWidth: 1))
-                }
-                .buttonStyle(ScalePressButtonStyle())
-            }
-
-            // Last Run Totals Bento Card
-            if let summary = dataSource.lastRunSummary {
-                GlassCard(padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("LAST RUN SUMMARY")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .tracking(0.8)
-                                .foregroundStyle(theme.textMuted)
-                            Spacer()
-                            Text(summary.finished ? "Finished · \(summary.considered) checked" : "Unfinished · Back up continues it")
-                                .font(.system(size: 11))
-                                .foregroundStyle(summary.finished ? theme.textMuted : theme.warn)
-                        }
-                        HStack(spacing: 8) {
-                            RunCountPill(label: "On server", value: summary.alreadyOnServer, color: theme.textPrimary)
-                            RunCountPill(label: "Verified", value: summary.verified, color: theme.ok)
-                            RunCountPill(label: "Failed", value: summary.failed, color: summary.failed > 0 ? theme.err : theme.textMuted)
-                            RunCountPill(label: "Unavail.", value: summary.unavailable, color: summary.unavailable > 0 ? theme.warn : theme.textMuted)
-                        }
-                    }
-                }
-            }
-
-            // 4. Interactive Recent & Pending Feed
-            GlassCard(padding: 0) {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("Recent & Pending Files")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(theme.textPrimary)
-                        Spacer()
-                        Button { onSelectTab(.library) } label: {
-                            Text("View all \(dataSource.totalLibraryCount)")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(theme.accentColor)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-
-                    Divider().overlay(theme.border)
-
-                    if dataSource.mediaItems.isEmpty {
-                        Text(dataSource.photoAccessState.isFull
-                             ? "Tap Recount to inspect items in your photo library."
-                             : "Grant full photo access to list items.")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(theme.textMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(20)
-                    } else {
-                        let previewItems = Array(dataSource.mediaItems.prefix(5))
-                        ForEach(Array(previewItems.enumerated()), id: \.element.id) { idx, item in
-                            ExpandableMediaRow(
-                                item: item,
-                                accent: accent,
-                                isExpanded: expandedItemID == item.id,
-                                canRetry: item.status == .failed && !dataSource.isBackingUp,
-                                onTap: {
-                                    let opening = expandedItemID != item.id
-                                    if opening { dataSource.inspectItemIfNeeded(id: item.id) }
-                                    withAnimation(ObsidianPalette.smoothCurve) {
-                                        expandedItemID = opening ? item.id : nil
-                                    }
-                                },
-                                onRetry: { dataSource.retryItem(id: item.id) }
-                            )
-
-                            if idx < previewItems.count - 1 {
-                                Divider().overlay(theme.border)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Text("\(dataSource.editsNoticeText) Nothing is ever deleted from your iPhone.")
-                .font(.system(size: 11))
-                .foregroundStyle(theme.textMuted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
-        }
-    }
-}
-
-private struct RunCountPill: View {
-    let label: String
-    let value: Int
-    let color: Color
-    @Environment(\.mewtTheme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(value)")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(color)
-            Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(theme.textMuted)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(theme.surfaceInner))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(theme.border, lineWidth: 1))
-    }
-}
-
-private struct MiniBentoTile: View {
-    let label: String
-    let value: String
-    let subtitle: String
-    let subtitleColor: Color
-    @Environment(\.mewtTheme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundStyle(theme.textMuted)
-            Text(value)
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(theme.textPrimary)
-            Text(subtitle)
-                .font(.system(size: 10.5))
-                .foregroundStyle(subtitleColor)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(theme.surfaceInner)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(theme.border, lineWidth: 1)
-        )
-    }
-}
-
 // MARK: - Expandable Media Feed Row
 
-private struct ExpandableMediaRow: View {
+struct ExpandableMediaRow: View {
     let item: MewtMediaItem
     let accent: MewtAccent
     let isExpanded: Bool
+    var confirmedAt: Date? = nil
     let canRetry: Bool
     let onTap: () -> Void
     let onRetry: () -> Void
     @Environment(\.mewtTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var statusForeground: Color {
         switch item.status {
+        case .matched, .unknown: return theme.textSecondary
         case .verified: return theme.ok
         case .failed: return theme.err
         case .pending: return theme.warn
@@ -601,6 +180,7 @@ private struct ExpandableMediaRow: View {
 
     private var statusBackground: Color {
         switch item.status {
+        case .matched, .unknown: return theme.surfaceControl
         case .verified: return theme.okSoft
         case .failed: return theme.errSoft
         case .pending: return theme.warnSoft
@@ -611,38 +191,38 @@ private struct ExpandableMediaRow: View {
     var body: some View {
         VStack(spacing: 0) {
             Button(action: onTap) {
-                HStack(spacing: 10) {
-                    Text(item.fileExtension)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(theme.textSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(theme.surfaceControl)
-                        )
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    AssetThumbnail(assetID: item.id) {
+                        Image(systemName: item.sizeText.contains("Video") ? "film" : "photo")
+                            .font(.title3).foregroundStyle(theme.accentColor)
+                    }
+                    .frame(width: 46, height: 46)
+                    .background(theme.accentSoftFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.filename)
-                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(theme.textPrimary)
-                            .lineLimit(1)
-                        HStack(spacing: 5) {
-                            Text(item.sizeText)
-                                .font(.system(size: 11, design: .monospaced))
-                            if !item.dateText.isEmpty {
-                                Text("·")
-                                Text(item.dateText)
-                                    .font(.system(size: 11))
-                            }
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            .truncationMode(.middle)
+                        if let confirmedAt {
+                            Text("Backed up \(confirmedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(theme.textSecondary)
+                        } else {
+                            Text(item.dateText.isEmpty ? item.sizeText : "\(item.sizeText) · \(item.dateText)")
+                                .font(.caption).foregroundStyle(theme.textSecondary)
                         }
-                        .foregroundStyle(theme.textMuted)
                     }
 
-                    Spacer(minLength: 6)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
 
                     Text(item.status.label)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(statusForeground)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -659,12 +239,14 @@ private struct ExpandableMediaRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityHint("Shows or hides original file details")
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("PHAssetResources")
-                            .font(.system(size: 10.5))
+                        Text("Original files")
+                            .font(.caption)
                             .foregroundStyle(theme.textMuted)
                         Spacer()
                         Text("\(item.resourceParts.count) part\(item.resourceParts.count == 1 ? "" : "s")")
@@ -674,7 +256,7 @@ private struct ExpandableMediaRow: View {
 
                     ForEach(item.resourceParts, id: \.self) { part in
                         Text(part)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.caption.monospaced())
                             .foregroundStyle(theme.textPrimary)
                     }
 
@@ -696,7 +278,7 @@ private struct ExpandableMediaRow: View {
                             Label("Retry this item", systemImage: "arrow.clockwise")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(theme.ctaForeground)
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.ctaFill))
                         }
                         .buttonStyle(ScalePressButtonStyle())
@@ -729,20 +311,21 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     @Environment(\.mewtTheme) private var theme
 
     @State private var searchText: String = ""
-    @State private var filter: LibraryFilter = .pending
+    @State private var filter: LibraryFilter = .all
 
     enum LibraryFilter: String, CaseIterable {
-        case pending = "Not on server"
+        case pending = "Needs attention"
         case verified = "Verified"
         case all = "All"
     }
 
     private var filteredItems: [MewtMediaItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if filter == .all && query.isEmpty { return dataSource.mediaItems }
         return dataSource.mediaItems.filter { item in
             let matchesFilter: Bool = {
                 switch filter {
-                case .pending: return item.status != .verified
+                case .pending: return [MewtItemStatus.pending, .failed, .unavailable].contains(item.status)
                 case .verified: return item.status == .verified
                 case .all: return true
                 }
@@ -756,9 +339,9 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
         VStack(spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(dataSource.photoAccessState.isFull ? "Full library access granted" : "Photo access required")
+                    Text(dataSource.photoAccessState.canRun ? "Full library access granted" : "Photo access required")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(dataSource.photoAccessState.isFull ? theme.ok : theme.warn)
+                        .foregroundStyle(dataSource.photoAccessState.canRun ? theme.ok : theme.warn)
                     Text("Library")
                         .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(theme.textPrimary)
@@ -778,7 +361,7 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 .disabled(dataSource.isRecounting || dataSource.isBackingUp)
             }
 
-            if !dataSource.photoAccessState.isFull {
+            if !dataSource.photoAccessState.canRun {
                 PhotoAccessBanner(
                     state: dataSource.photoAccessState,
                     message: dataSource.photoAccessMessage,
@@ -854,7 +437,8 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
             // Lazy list for 4,500+ library items
             GlassCard(padding: 0) {
-                if filteredItems.isEmpty {
+                let items = filteredItems
+                if items.isEmpty {
                     Text(searchText.isEmpty ? "No items in this filter." : "No item named \"\(searchText)\" is in this list.")
                         .font(.system(size: 13))
                         .foregroundStyle(theme.textMuted)
@@ -862,12 +446,12 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                         .padding(24)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(filteredItems) { item in
+                        ForEach(items) { item in
                             ExpandableMediaRow(
                                 item: item,
                                 accent: accent,
                                 isExpanded: expandedItemID == item.id,
-                                canRetry: item.status == .failed && !dataSource.isBackingUp,
+                                canRetry: item.status == .failed && dataSource.presentation.actions.contains(.retryFailed),
                                 onTap: {
                                     let opening = expandedItemID != item.id
                                     if opening { dataSource.inspectItemIfNeeded(id: item.id) }
@@ -940,14 +524,18 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
                         Spacer()
 
-                        Text(dataSource.isPaired ? "Paired" : "Offline")
+                        Text(dataSource.presentation.server.label)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(dataSource.isPaired ? theme.ok : theme.warn)
+                            .foregroundStyle(dataSource.presentation.server == .online ? theme.ok : theme.warn)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(dataSource.isPaired ? theme.okSoft : theme.warnSoft))
+                            .background(Capsule().fill(dataSource.presentation.server == .online ? theme.okSoft : theme.warnSoft))
                     }
 
+                    if dataSource.isPaired {
+                        Button("Check connection") { dataSource.checkConnection() }
+                            .disabled(dataSource.isPairingBusy || dataSource.isBackingUp)
+                    }
                     if !dataSource.isPaired {
                         if dataSource.isQRScannerAvailable {
                             QuickActionPill(
@@ -1098,15 +686,15 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
             // 24/7 Auto-Backup (BGProcessingTask while charging on home Wi-Fi)
             GlassCard {
-                let canSchedule = dataSource.isPaired && dataSource.photoAccessState.isFull
+                let canSchedule = dataSource.isPaired && dataSource.photoAccessState.canRun
                 let isArmed = canSchedule && dataSource.autoBackup247Enabled
                 Toggle(isOn: $dataSource.autoBackup247Enabled) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("24/7 Auto-Backup")
+                            Text("Automatic backup")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text(isArmed ? "Armed" : "BGTask")
+                            Text(isArmed ? "Armed" : "Off")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(isArmed ? theme.ok : theme.accentColor)
                                 .padding(.horizontal, 6)
@@ -1131,51 +719,16 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             GlassCard {
                 VStack(spacing: 12) {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Theme")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                            Text(activeTheme.subtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.textMuted)
-                        }
+                        Text("Theme").foregroundStyle(theme.textPrimary)
                         Spacer()
-                        HStack(spacing: 6) {
+                        Picker("Theme", selection: $themeRaw) {
                             ForEach(MewtTheme.allCases) { option in
-                                let isSelected = activeTheme == option
-                                Button {
-                                    withAnimation(ObsidianPalette.smoothCurve) {
-                                        themeRaw = option.rawValue
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        ZStack {
-                                            Circle()
-                                                .fill(option.swatchBackground)
-                                                .frame(width: 12, height: 12)
-                                                .overlay(Circle().stroke(theme.borderStrong, lineWidth: 1))
-                                            Circle()
-                                                .fill(option.swatchAccent)
-                                                .frame(width: 5, height: 5)
-                                        }
-                                        Text(option.displayName)
-                                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                                    }
-                                    .padding(.horizontal, 11)
-                                    .frame(minHeight: 36)
-                                    .foregroundStyle(isSelected ? theme.textPrimary : theme.textMuted)
-                                    .background(
-                                        Capsule()
-                                            .fill(isSelected ? (theme.isLight ? theme.surfaceInner : theme.surfaceSelected) : .clear)
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(isSelected ? theme.borderStrong : .clear, lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
+                                Label(option.displayName, systemImage: option == .boreal ? "sun.max" : "moon")
+                                    .tag(option.rawValue)
                             }
                         }
+                        .pickerStyle(.menu)
+                        .tint(theme.accentColor)
                     }
 
                     if activeTheme == .obsidian {
@@ -1339,7 +892,7 @@ private struct PhotoAccessBanner: View {
     }
 }
 
-private struct AlertBannerCard: View {
+struct AlertBannerCard: View {
     let title: String
     let detail: String
     let isError: Bool
@@ -1374,7 +927,7 @@ private struct AlertBannerCard: View {
     }
 }
 
-private func openAppSettings() {
+func openAppSettings() {
     if let url = URL(string: UIApplication.openSettingsURLString) {
         UIApplication.shared.open(url)
     }
@@ -1438,19 +991,33 @@ private struct AlertsSheetView: View {
 
 // MARK: - Xcode Preview
 
-#Preview("Obsidian & Boreal") {
-    MewtPhotosRedesignView(
-        dataSource: PreviewMewtDataSource(),
-        scanner: { onScan in
-            VStack(spacing: 16) {
-                Text("Attach existing PairScanner here")
-                    .foregroundStyle(ObsidianPalette.textSecondary)
-                Button("Simulate Pair") { onScan("http://192.168.4.48:8787/#pair=TEST1234") }
-            }
-        },
-        diagnostics: {
-            Text("Attach existing DiagnosticsView here")
-                .foregroundStyle(ObsidianPalette.textSecondary)
-        }
-    )
+#Preview("Boreal · Backup") {
+    MewtPhotosRedesignView(dataSource: PreviewMewtDataSource(), scanner: { _ in EmptyView() }, diagnostics: { EmptyView() })
+}
+
+#Preview("Checking library · Large text") {
+    MewtPhotosRedesignView(dataSource: PreviewMewtDataSource(checking: true), scanner: { _ in EmptyView() }, diagnostics: { EmptyView() })
+        .dynamicTypeSize(.accessibility2)
+}
+
+#Preview("Transfer") {
+    MewtPhotosRedesignView(dataSource: PreviewMewtDataSource(transferring: true), scanner: { _ in EmptyView() }, diagnostics: { EmptyView() })
+}
+
+#Preview("Server offline") {
+    MewtPhotosRedesignView(dataSource: PreviewMewtDataSource(server: .offline), scanner: { _ in EmptyView() }, diagnostics: { EmptyView() })
+}
+
+#Preview("Boreal Night · Retry") {
+    let defaults = UserDefaults(suiteName: "BorealNightPreview")!
+    let _ = defaults.set(MewtTheme.borealNight.rawValue, forKey: "mewt.ui.theme")
+    MewtPhotosRedesignView(dataSource: PreviewMewtDataSource(failed: true), scanner: { _ in EmptyView() }, diagnostics: { EmptyView() })
+        .defaultAppStorage(defaults)
+}
+
+#Preview("Obsidian") {
+    let defaults = UserDefaults(suiteName: "ObsidianPreview")!
+    let _ = defaults.set(MewtTheme.obsidian.rawValue, forKey: "mewt.ui.theme")
+    MewtPhotosRedesignView(dataSource: PreviewMewtDataSource(), scanner: { _ in EmptyView() }, diagnostics: { EmptyView() })
+        .defaultAppStorage(defaults)
 }
