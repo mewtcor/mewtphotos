@@ -1,9 +1,65 @@
 # iPhone test checklist
 
-Nothing in this project has been run on a real iPhone yet. Automated tests cover the PC side; this list
-covers what only your device can show. Use a small set of photos you also have elsewhere.
+Record the build, Git revision, iOS version, phone model, server version and date.
+Use the [build log](ios-builds.md) for earlier device evidence. Keep credentials, pairing
+codes, filenames and personal thumbnails out of shared reports.
 
-Record the iOS version: ____________   iPhone model: ____________
+## Native app · Boreal regression checks
+
+Use a test server or an isolated test archive and a phone library suitable for a full scan.
+A normal native backup may process the entire library. Use preview fixtures for failure cases
+that would otherwise require changing a real archive. Do not remove a real companion file.
+
+### Existing behaviour to preserve
+
+- [ ] Pair, relaunch and confirm the selected server. Check QR and manual pairing, alerts,
+      diagnostics and log export. Verify that a server change clears the previous result.
+- [ ] Denied and limited access prevent whole-library backup. Granting full access allows recount.
+- [ ] During a fresh check, old totals stay under Last run. Simulate a failed refresh after
+      a complete result and confirm the screen no longer claims current success.
+- [ ] Back up a still, a Live Photo and a video. Verify both Live Photo parts at the destination.
+      Run again. Confirm the server has no additional copies of the same content.
+- [ ] Stop an unfinished run, take a new test photo, then continue. Check the new item and
+      reconcile the final totals. Test Retry for a failed item and for the failed group.
+- [ ] Exercise an unavailable original and a missing companion with fixtures. Neither should
+      produce an unconditional success message. Check the originals-only notice.
+- [ ] Recount the library and verify the server archive separately. Confirm the two actions
+      use distinct labels and results. Neither should overwrite the last backup time.
+
+### Boreal Phases 2 and 3 · pending device validation
+
+- [ ] Test existing Obsidian and Boreal settings across upgrades. Inspect Boreal day and night,
+      alerts, sheets, the scanner, long filenames, large text, VoiceOver and the final list row.
+- [ ] Check the folder with zero, one and three thumbnails. Change server or revoke access.
+      Old thumbnails disappear. Hide or delete a disposable test photo while the list is visible.
+      Confirm no hidden preview appears, and iCloud-only files never trigger a preview download.
+- [ ] Confirm that the folder and Recent backups use transfer confirmation order, even when
+      capture dates differ. Scroll a large library quickly and check for recycled or stale images.
+- [ ] Stop a backup, take a new test photo and relaunch. Resume on the same pairing and retry
+      a failed item. Check that the newer photo appears and the recorded finish follows the send.
+- [ ] Switch to an isolated second server. Its timeline must not inherit the first pairing's
+      successes. With `b0a8327`, re-pairing to the original archive can match earlier uploads
+      while keeping the new pairing's local history separate.
+- [ ] Check speed during a large upload. With no reliable remaining-byte total, ETA stays hidden.
+      Status updates do not reset scrolling or start another transfer.
+- [ ] A failed or stopped run preserves the last successful time. Reopening the app retains
+      the appropriate server's history. No history produces no fabricated timestamp.
+- [ ] Check that the overnight setting and last overnight result remain distinct. Record actual
+      scheduler observations separately from foreground runs.
+
+### Phase 4 · not implemented
+
+- [ ] Reduce Motion removes sliding prints and aurora drift.
+- [ ] Open Control Center, then the switcher. Private media is obscured in the switcher.
+      Temporary inactivity must not stop a run. Backgrounding follows the existing stop policy.
+
+For each check, record pass, fail, blocked or not implemented. Add real evidence to the
+[build log](ios-builds.md). The [design plan](boreal.md) explains expected behaviour.
+
+## Safari and optional Shortcut
+
+Use a small selection of photos you also have elsewhere. The following checks exercise
+the browser and Shortcut paths.
 
 ## 1. Connect and pair
 

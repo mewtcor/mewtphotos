@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 current_phase: 08
 current_phase_name: Interface Redesign
 status: in progress
-stopped_at: Phase 8 built (build 38) and awaiting a device check and the merge of PR 1
-last_updated: "2026-10-26T00:00:00.000Z"
-last_activity: 2026-10-26
-last_activity_desc: App redesigned and renamed to Mewt Photos; macOS build 38 succeeded
+stopped_at: Boreal v3 Phases 1-3 reviewed and committed. Native build and device checks pending. Phase 4 has not started.
+last_updated: "2026-12-28"
+last_activity: 2026-12-28
+last_activity_desc: Fixed three Boreal review findings. All 150 Swift tests, including the contract suite, and 79 server tests passed.
 progress:
   total_phases: 8
   completed_phases: 7
@@ -22,13 +22,13 @@ progress:
 See: .planning/PROJECT.md (updated 2026-10-11)
 
 **Core value:** Every photo and video on the iPhone reaches the PC as its untouched original, including both halves of Live Photos, and nothing is ever reported as backed up unless the PC has verified it.
-**Current focus:** Phase 8 (interface redesign and rename to Mewt Photos) is built; next is a device check of build 38, then merging PR 1. After that: the iCloud-only downloads decision.
+**Current focus** · [Boreal v3](../docs/boreal.md) on `mewt-photos-redesign`. Phase 3 displays local thumbnails and the last three confirmed transfers in completion order. History retains 20 events per pairing for up to five server URL and device ID combinations. Older run records remain readable and require a fresh plan before backup. Test local and iCloud-only previews, permission loss, interrupted retries, server changes and relaunch on iPhone before attributing device results.
 
 ## Current Position
 
-Phase: 08 (Interface Redesign) — built and checked on the phone (build 38); PR 1 not yet merged
-Status: Phases 1-7 closed. PR [mewtcor/mewtphotos#1](https://github.com/mewtcor/mewtphotos/pull/1) is open with CI green.
-Last activity: 2026-10-26 — redesign, new icon, rename, build 38
+Phase 08 remains open. The [build log](../docs/ios-builds.md) records device confirmation for builds 38 and 39. Builds 40 and 41 await recorded device checks. Boreal v3 Phases 1-3 are committed above the separate server commit `b0a8327`. Record the installed revision before attributing a result to a build.
+
+The current everyday destination is the [Mac mini](../docs/setup-linux-mint.md). Windows remains an optional server and the installation workstation. Earlier phase notes below describe decisions at the time they were made.
 
 Progress: [████████░░] 7 of 8 roadmap phases closed (requirements: 51 of 59 complete, see REQUIREMENTS.md)
 
@@ -58,8 +58,8 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-- ~~Device-check build 38~~ Done 2026-10-26: works on the phone, owner approved the UI. Merge PR 1 next.
-- Pair the new app, delete the old one from the phone, and rename the iCloud Drive builds folder.
+- ~~Device-check build 38~~ Done 2026-10-26: works on the phone, owner approved the UI. Check the branch and review status before any merge.
+- Check the installed build, saved pairing and overnight run status before testing the new interface. Preserve the current installation and backup data.
 - ~~Device-test Retry (REP-04)~~ Done 2026-10-26: forced failures, retried, phone totals matched the PC.
 - ~~Device-verify `c272a40`~~ Done 2026-10-26: passed on the phone (unfinished run picks up photos taken since it started).
 - ~~Re-check Live Photo IMG_8068~~ Done 2026-10-26: both halves (HEIC and MOV) are in the backup folder.
@@ -86,6 +86,6 @@ Items acknowledged and deferred, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-26
-Stopped at: Phase 8 passed on the phone (build 38); paused with PR 1 open and not merged
-Resume file: None
+Last session: 2026-12-28
+Stopped at: Boreal v3 Phases 1-3 committed. Swift 6.1.2 unit and contract tests passed in Ubuntu WSL. Device result pending; see the build log for iOS builds.
+Resume file: [Opus 5.6 handoff](../HANDOFF.md)

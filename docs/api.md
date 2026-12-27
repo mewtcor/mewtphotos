@@ -2,7 +2,7 @@
 
 Base path `/api/v1`. JSON unless noted. Request and response shapes are defined in
 [`shared/schemas.ts`](../shared/schemas.ts) (Zod schemas plus TypeScript types) and are the contract
-for any client, including a future native iOS app.
+for any client, including the native iOS app.
 
 - **Sender endpoints** need `Authorization: Bearer <device key>` (obtained by pairing).
 - **Admin endpoints** (`/admin/...`) answer to the server computer itself (loopback) with no key. Other devices
@@ -17,7 +17,14 @@ for any client, including a future native iOS app.
 |---|---|---|---|
 | GET | `/health` | | `{ ok, name, apiVersion }` (no auth; for discovery) |
 | POST | `/pair` | `{ code, deviceName }` | `{ token, deviceId }`. 403 `bad_pairing_code`, 429 `too_many_attempts` |
-| GET | `/status` | | `ClientStatus`: chunk size, concurrency, file size limit |
+| GET | `/status` | | `ClientStatus` with device and server names, transfer limits, space and optional archive and capability fields |
+| POST | `/verify` | | Starts an archive check. Returns 202 with `{ started: true }` or 409 `verify_running` if one is already running |
+
+Both routes require a paired device. On the current server, `freeBytes` falls back to zero
+when the space query fails. `storedFiles` and `storedBytes` aggregate the archive's file rows
+across devices. `verifyRunning` and `lastVerifyAt` describe an archive check. A finish time
+does not indicate whether every file passed. Older servers may omit optional fields.
+The native client also checks `oneShotMetadata` and `pairAssetCheck` before relying on them.
 
 ## Sessions
 
@@ -30,7 +37,9 @@ selected, submitted, received, verified, duplicates, failed, unavailable.
 | GET | `/sessions/:id` | | `SessionSummary` |
 | POST | `/sessions/:id/complete` | `{ unavailableCount? }` | `SessionSummary` |
 
-`libraryCoverageVerified` is always `false` in this version.
+The session field `libraryCoverageVerified` is always `false` in this version.
+The native app performs its own library comparison using [held identifiers](#incremental-check).
+Session totals and server-wide file counts cannot substitute for that comparison.
 
 ## Resumable upload
 
@@ -59,16 +68,37 @@ selected, submitted, received, verified, duplicates, failed, unavailable.
 `Content-Length` header → `UploadResult`. Not resumable. Without `sessionId`, uploads from one device
 within 30 minutes are grouped into one `shortcut` session.
 
+When `oneShotMetadata` is true, the native client can include `assetId`, `hidden`, `pairId`,
+`pairName` and `lastModified` query parameters. The iOS fast path currently targets nonempty
+parts smaller than 16 MiB. A single-request upload cannot resume at a byte offset.
+
 ## Incremental check
 
 `GET /files/<sha256>` → `{ known: true, status: "stored", path }` or `{ known: false, status: "missing" }`.
 Known means recorded, passed its last verification, and present on disk at the recorded size.
 
-`POST /assets/check` with `{ items: [{ assetId?, sha256? }, ...] }` (max 5000) → `{ known: boolean[] }`.
-An item is known if its hash is stored and passed its last verification, or if this device already
-completed an upload with that `assetId`. Intended for a client with stable asset identifiers.
+All three asset routes require a device key. From `b0a8327`, the server matches asset IDs
+across all pairings in its archive, including those from before an app reinstall.
+Earlier servers may return only the current device's IDs. The iPhone still scopes local
+history and resumable work to the selected server URL and device ID.
 
-## Admin (PC only)
+| Route | Meaning |
+| --- | --- |
+| `GET /assets/count` | `{ stored }` counts distinct held asset IDs, including IDs no longer in the phone library. |
+| `GET /assets/held` | `{ assetIds }` lists the IDs the client compares with its local scan. |
+| `POST /assets/check` | Send `{ items: [{ assetId?, sha256?, paired? }, ...] }`, up to 5,000 entries. The response `{ known: boolean[] }` preserves input order. |
+
+For an ID to be held, a verified or duplicate upload must link it to a file whose last
+verification passed and whose on-disk size still matches. The count and list do not
+separately check companion resources.
+
+For an ID-based check on a server advertising `pairAssetCheck`, set `paired: true` for a
+Live Photo or RAW pair. The server checks the primary and the linked companion before
+returning true. A supplied, known SHA-256 can satisfy the request earlier by content
+alone. Use an ID-only paired query to check both parts. With older servers the app
+rechecks the individual resources before skipping a pair.
+
+## Admin dashboard
 
 | Method | Path | Purpose |
 |---|---|---|

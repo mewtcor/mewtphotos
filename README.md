@@ -1,12 +1,18 @@
-# iPhone Photo Backup (Mewt Photos)
+# Mewt Photos
 
-Back up photos and videos from an iPhone to a Windows 11 PC over your own Wi-Fi.
-No cloud, no account, no subscription. Nothing is ever deleted from the iPhone.
+Back up iPhone originals over home Wi-Fi to a Mac mini running Linux Mint or a Windows 11 PC.
+The native iPhone app is the everyday client. The server stores the files locally and leaves the
+phone library untouched. Safari and Shortcuts remain available for selected files.
 
-- **Windows side:** a small local server plus a dashboard in your browser.
-- **iPhone side:** a web page in Safari (scan a QR code), or an optional Apple Shortcut.
-- **Priority:** integrity. A file is reported as backed up only after it has been written,
-  re-read from disk, hashed with SHA-256, placed in the backup folder, and recorded.
+- **iPhone app** · [Install or refresh with AltStore](docs/ios-install.md). Full Photos access is
+  required for a library check or backup. Use **Backup** to start or continue a run, **Library**
+  to inspect items and **Server** for pairing, settings and diagnostics.
+- **Storage** · [Mac mini setup](docs/setup-linux-mint.md) or [Windows setup](docs/setup-windows.md).
+  Each server maintains its own pairing and archive.
+- **Integrity** · The server checks the stored bytes before acknowledging a new upload.
+  The app distinguishes library matches, transfer results and archive verification.
+- **Interface work** · [Boreal v3](docs/boreal.md) is implemented through Phase 3. Device checks are pending.
+  See the [Opus 5.6 handoff](HANDOFF.md) for outstanding checks and the [build log](docs/ios-builds.md) for installed versions.
 
 ## Everyday backups: the Mac mini (no laptop needed)
 
@@ -23,7 +29,7 @@ reboot, so there is nothing to launch: open the **Mewt Photos** iPhone app and t
 Each server keeps its own pairing. After you change the address in the app, pair once with **that** server's
 code. See [Mac mini setup](docs/setup-linux-mint.md#5-pointing-the-iphone-app-at-the-mac-mini).
 
-## Quick start (Windows laptop)
+## Safari quick start with a Windows server
 
 1. Double-click **`Start Backup.cmd`** (or run `.\scripts\start-backup.ps1` in PowerShell).
    The first run installs dependencies into this folder and builds the web pages.
@@ -39,35 +45,32 @@ Next time: start the app, open the saved page on the iPhone (Share → Add to Ho
 
 Guides: [Windows setup](docs/setup-windows.md) · [Mac mini (Linux Mint) setup](docs/setup-linux-mint.md) · [Troubleshooting](docs/troubleshooting.md) ·
 [Apple Shortcut](docs/ios-shortcut.md) · [iPhone test checklist](docs/iphone-test-checklist.md) ·
-[API](docs/api.md) · [Native iOS roadmap](docs/ROADMAP_IOS_COMPANION.md) ·
+[API](docs/api.md) · [Original iOS proposal](docs/ROADMAP_IOS_COMPANION.md) ·
 [Install the iPhone app](docs/ios-install.md) · [iOS build log](docs/ios-builds.md)
 
-The native iPhone app is installed from Windows with AltStore and a free Apple ID. See
-[Install the iPhone app](docs/ios-install.md) for the one-time setup and the weekly refresh.
+## Native iPhone behaviour and testing
 
-## What has and has not been tested
+The app backs up originals. Edited versions are excluded. Live Photos require both the still
+and video. An iCloud-only original that cannot be read locally is unavailable. Keep the app
+open for a manual run. If interrupted, use **Back up** to continue the unfinished work.
+Automatic overnight backup is opportunistic. Its enabled state does not guarantee a run.
 
-| Area | Status |
-|---|---|
-| Transfer engine, integrity, recovery, security rules | 77 automated tests (`npm test`), all passing |
-| Dashboard and phone page | Exercised in Chrome on the PC (pairing, chunked upload, skipping already-synced files, rejected type, verify) |
-| Launcher | Run on this PC, including the port-in-use message |
-| **Anything on a real iPhone** (Safari picker, HEIC/Live Photo behaviour, suspension, Shortcuts) | **Not tested.** Work through [docs/iphone-test-checklist.md](docs/iphone-test-checklist.md) |
+The [build log](docs/ios-builds.md) records device tests for Live Photos, video resume,
+retry and the interface. Build 39 was confirmed working. Builds 40 and 41 are recorded as
+awaiting device checks. Check the installed build and Git revision before testing newer code.
+Use the [iPhone checklist](docs/iphone-test-checklist.md) to record new results.
 
-## iOS limitations you should know about
+## Safari and Shortcut limits
 
-These come from iOS, not from this app, and the app is built to state them rather than hide them.
-
-- **No whole-library view.** Safari and Shortcuts only hand over the items you pick. The app can prove
-  your *selection* is safely stored; it cannot know how many photos the iPhone holds or which ones are new.
-  A successful session therefore ends with: *"All selected files transferred successfully. Complete iPhone
-  photo library coverage has not been verified."* There is no "100% of library" status anywhere.
+- **Selection only.** These clients can report on the files you choose. Only the native app
+  compares the accessible library with held identifiers. A successful Safari transfer cannot
+  establish whole-library coverage.
 - **Originals vs. converted copies.** When picking from the Photo Library, iOS may give Safari a converted
   copy (HEIC → JPEG, re-encoded video) depending on the picker's *Options* and on the iOS version. The app
   stores exactly the bytes iOS delivers and never converts, compresses, or strips metadata itself. Whether
   those bytes are the camera original must be checked on your device (see the checklist).
-- **Live Photos** arrive as the still image only. The paired video is not available to web pages.
-- **No background uploads.** iOS suspends Safari when the phone locks or you switch apps. The page detects
+- **Safari Live Photos** arrive as the still image only. The paired video is not available to web pages.
+- **Keep Safari open.** iOS suspends Safari when the phone locks or you switch apps. The page detects
   this, says so, and resumes interrupted files from where they stopped.
 - **Already-synced photos are skipped, but each one is still read on the iPhone.** A browser has no stable
   photo identifier, so the page hashes each selected file locally and asks the PC whether it has that
@@ -76,20 +79,14 @@ These come from iOS, not from this app, and the app is built to state them rathe
 - **"End-to-end verified"** means the hash computed in Safari matched the bytes on the PC's disk. It proves
   the transfer and the disk write, not that Safari received the original from Photos.
 
-A native iOS app would lift most of these; see the [roadmap](docs/ROADMAP_IOS_COMPANION.md).
-
 ## How it works
 
-```
-iPhone (Safari / Shortcut)                Windows PC
-  pick files ──HTTP on Wi-Fi──►  server/app.ts      routes, pairing, access rules
-                                 server/engine.ts   receive → hash → dedupe → place → commit
-                                 server/verify.ts   re-hash stored files on demand
-                                 SQLite database    %LOCALAPPDATA%\MewtPhotos\mewtphotos.db
-                                 backup folder      Pictures\iPhone Backup\YYYY\MM\...
-```
+All three clients use the [local API](docs/api.md). The native SwiftUI app reads originals
+through PhotoKit and checks which items the paired server holds. Eligible small resources
+can use a single request. Larger resources use resumable uploads. The dashboard reports
+activity and can request an archive verification pass.
 
-Per file:
+### Resumable uploads
 
 1. `POST /uploads` reserves a temp file in `<backup folder>\.incoming`.
 2. `PATCH /uploads/:id` appends 8 MB chunks at an explicit offset. After any interruption the client asks
@@ -117,7 +114,7 @@ Same name, different content → `IMG_0001 (2).HEIC`. Existing files are never o
 | One npm package (`server/`, `web/`, `shared/`) instead of a workspace monorepo | Three small folders share types by relative import; workspaces added tooling without benefit. |
 | Server runs TypeScript directly (Node ≥ 22.18), no build step | Fewer moving parts; only the web UI is bundled. |
 | Node's built-in `node:sqlite` instead of `better-sqlite3` | Same SQLite engine, nothing to compile on Windows. It is still flagged experimental by Node, hence the pinned minimum version. WAL mode, `synchronous=FULL`. |
-| Own offset-based chunk protocol instead of tus | About 100 lines, fully under test, and lets finalization own hashing and placement. Semantics mirror tus (`Upload-Offset`), so a native client is straightforward. |
+| Own offset-based chunk protocol instead of tus | About 100 lines, fully under test, and lets finalization own hashing and placement. Semantics mirror tus (`Upload-Offset`), and the native app can resume interrupted transfers. |
 | SHA-256 implemented in JS for the phone page | Safari disables `crypto.subtle` on `http://` pages, and it cannot hash a multi-GB file in pieces anyway. Verified against `node:crypto`. |
 | Plain HTTP, not HTTPS | A self-signed certificate must be manually trusted on iOS and breaks QR-scan simplicity. The trade-off: traffic and the device key are readable by others on the same Wi-Fi. Use a network you trust. |
 | Dashboard has no login on the server computer itself; LAN access needs an optional password | On `127.0.0.1` (loopback socket and loopback `Host` header) nothing changes. Other home devices can use it only after the owner sets a dashboard password with `npm run set-admin-password`. |

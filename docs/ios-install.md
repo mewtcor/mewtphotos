@@ -7,19 +7,21 @@ again. Delete the old copy from the iPhone once the new one works. The PC keeps 
 folder (`%LOCALAPPDATA%\MewtPhotos`) and database over by itself the first time it starts. The Safari page on the phone also
 asks to pair once more. In iCloud Drive, builds now live in a `MewtPhotos` folder.
 
-The native iPhone app is built on GitHub, not on a Mac, and installed from Windows with **AltStore** using a free Apple ID.
-It is a personal tool for one iPhone and one PC. This guide covers the one-time setup and the regular refresh.
+GitHub Actions builds the native app on a macOS runner. Install it from Windows with
+**AltStore** using a free Apple ID. The PC runs AltServer for installation and refresh.
+The backup server can be the Mac mini or the Windows PC.
 
 For what each build contains and which ones passed on a phone, see [iOS build log](ios-builds.md).
 
 ## What you need
 
-- A Windows 11 PC running the Mewt Photos backup app (see [Windows setup](setup-windows.md)).
+- A Windows 11 PC with AltServer for installation and refresh.
 - An iPhone on iOS 18 or later.
 - A free Apple ID. A paid Apple Developer membership is not needed.
 - The iPhone and the PC on the same Wi-Fi network.
-- The latest `MewtPhotos.ipa` file. The builds are stored in iCloud Drive (`MewtPhotos\MewtPhotos.ipa`) or in the
-  `MewtPhotos-ipa` download of the latest run of the `ios-build` workflow on GitHub.
+- The intended build of `MewtPhotos.ipa` from the workflow artifact `MewtPhotos-ipa`.
+  Check the source branch and commit against the [build log](ios-builds.md). Keep the build
+  number in the iCloud Drive filename, for example `MewtPhotos\MewtPhotos-b41.ipa` for build 41.
 
 ## One-time setup
 
@@ -38,10 +40,12 @@ instructions for the same step.
 ## Installing Mewt Photos
 
 1. Open **AltStore** on the iPhone and go to **My Apps**.
-2. Tap **+** and choose the `MewtPhotos.ipa` file. Copy it to the iPhone first if you can only see it on the PC: in iCloud
+2. Tap **+** and choose the versioned IPA file. Copy it to the iPhone first if you can only see it on the PC: in iCloud
    Drive it appears in the Files app under iCloud Drive → MewtPhotos.
 3. Wait for the install to finish. The app appears on the Home Screen.
-4. Open Mewt Photos and pair it with the PC, as in [Windows setup](setup-windows.md).
+4. Open Mewt Photos. Confirm the installed build and Git revision in Server. Pair with the
+   [Mac mini](setup-linux-mint.md#5-pointing-the-iphone-app-at-the-mac-mini) or the
+   [Windows server](setup-windows.md) using the code from the intended destination.
 
 ## Keeping it working (every 7 days)
 
@@ -49,12 +53,12 @@ A free Apple ID signs an app for 7 days. After that the app stops opening until 
 
 - Keep **AltServer** running on the PC and the iPhone on the same Wi-Fi.
 - In AltStore on the iPhone, go to **My Apps** and tap **Refresh All**. Doing this once a week keeps the app working.
-- A refresh keeps the app's data on the phone. The backup itself lives on the PC and is not affected.
+- A refresh keeps the app's data on the phone. The selected server keeps the archive.
 
 ## Limits of a free Apple ID
 
 - Only a few apps can be installed this way at the same time. Remove an app you no longer use from AltStore to free a slot.
-- Each new build replaces the old one. Install the latest `MewtPhotos.ipa` over the existing app rather than deleting it first.
+- Each new build replaces the old one. Install the new versioned IPA over the existing app rather than deleting it first.
 - If the app stops opening and refresh fails, check that AltServer is running and that the iPhone is on the same network.
   If it still fails, see [Troubleshooting](troubleshooting.md).
 
