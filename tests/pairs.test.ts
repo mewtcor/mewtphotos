@@ -88,6 +88,36 @@ describe('Live Photo pairs', () => {
   });
 });
 
+describe('pairing again after a reinstall', () => {
+  it('a new pairing finds photos backed up under an earlier one, only while they are intact on disk', async () => {
+    const before = await server({ organizeByDate: true });
+    const session = await before.newSession(2);
+    const video = await send(before, session, 'IMG_11.MOV', Buffer.from('reinstall-video'), { pairId: 'live-2', pairName: 'IMG_11.HEIC' });
+    const photo = await send(before, session, 'IMG_11.HEIC', Buffer.from('reinstall-photo'), {
+      assetId: 'live-2', pairId: 'live-2', pairName: 'IMG_11.MOV',
+    });
+
+    // An empty token makes the helper pair again, as a reinstalled app does.
+    const after = await server({}, {}, { root: before.root, db: before.db, token: '' });
+    expect(after.token).not.toBe(before.token);
+    const known = async (item: Record<string, unknown>) =>
+      ((await after.phone({ method: 'POST', url: `${API}/assets/check`, payload: { items: [item] } })).json() as { known: boolean[] }).known[0];
+    const held = async () => (await after.phone({ method: 'GET', url: `${API}/assets/held` })).json();
+    const count = async () => (await after.phone({ method: 'GET', url: `${API}/assets/count` })).json();
+
+    expect(await held()).toEqual({ assetIds: ['live-2'] });
+    expect(await count()).toEqual({ stored: 1 });
+    expect(await known({ assetId: 'live-2', paired: true })).toBe(true);
+    expect(await known({ assetId: 'never-sent' })).toBe(false);
+
+    await rm(video.body.path);
+    expect(await known({ assetId: 'live-2', paired: true })).toBe(false);
+    await rm(photo.body.path);
+    expect(await known({ assetId: 'live-2' })).toBe(false);
+    expect(await held()).toEqual({ assetIds: [] });
+  });
+});
+
 describe('hidden items', () => {
   it('a hidden item is stored under Hidden, and an ordinary item is not', async () => {
     const s = await server({ organizeByDate: true });

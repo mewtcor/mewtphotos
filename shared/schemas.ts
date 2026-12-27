@@ -168,12 +168,12 @@ export interface PairingInfo {
   qrSvg: string | null;
 }
 
-/** How many of this device's photos the PC holds (GET /assets/count). */
+/** How many photos the PC holds, from any pairing (GET /assets/count). */
 export interface AssetCount {
   stored: number;
 }
 
-/** Every asset identifier the PC holds for this iPhone (the same rule as AssetCount). */
+/** Every asset identifier the PC holds, from any pairing (the same rule as AssetCount). */
 export interface AssetHeld {
   assetIds: string[];
 }

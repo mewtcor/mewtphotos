@@ -34,9 +34,9 @@ describe('database upgrade', () => {
     const columns = all<{ name: string }>(db, 'PRAGMA table_info(uploads)').map((c) => c.name);
     expect(columns).toEqual(expect.arrayContaining(['hidden', 'pair_id', 'pair_name']));
     const indexes = all<{ name: string }>(db, 'PRAGMA index_list(uploads)').map((i) => i.name);
-    expect(indexes).toContain('uploads_pair');
+    expect(indexes).toEqual(expect.arrayContaining(['uploads_pair', 'uploads_asset_any', 'uploads_pair_any']));
     expect(get<{ filename: string }>(db, 'SELECT filename FROM uploads WHERE id = ?', 'u1')?.filename).toBe('IMG_1.JPG');
-    expect(get<{ user_version: number }>(db, 'PRAGMA user_version')?.user_version).toBe(2);
+    expect(get<{ user_version: number }>(db, 'PRAGMA user_version')?.user_version).toBe(3);
     db.close();
 
     // A second open changes nothing: the step has already run.

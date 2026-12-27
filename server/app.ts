@@ -459,8 +459,9 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
 
   // Lets a sender with stable asset identifiers or hashes skip what is already recorded. An item counts only
   // while its stored copy is still on disk at the recorded size (SRV-03): a record alone is not enough.
+  // Asset identifiers are matched across every pairing, because a reinstalled app pairs as a new device.
   app.post(`${API}/assets/check`, async (req) => {
-    const device = requireDevice(req);
+    requireDevice(req);
     const { items } = AssetCheck.parse(req.body);
     const known = new Array<boolean>(items.length);
     const batchSize = 32;
@@ -473,8 +474,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
           const rows = all<{ sha256: string }>(
             db,
             `SELECT f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
-             WHERE u.device_id = ? AND u.asset_id = ? AND u.status IN ('verified', 'duplicate')`,
-            device.id, item.assetId,
+             WHERE u.asset_id = ? AND u.status IN ('verified', 'duplicate')`,
+            item.assetId,
           );
           let mainStored = false;
           for (const row of rows) {
@@ -489,8 +490,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
           const companionRows = all<{ sha256: string }>(
             db,
             `SELECT f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
-             WHERE u.device_id = ? AND u.pair_id = ? AND u.asset_id IS NULL AND u.status IN ('verified', 'duplicate')`,
-            device.id, item.assetId,
+             WHERE u.pair_id = ? AND u.asset_id IS NULL AND u.status IN ('verified', 'duplicate')`,
+            item.assetId,
           );
           for (const row of companionRows) {
             if (await storedOnDisk(row.sha256)) return true;
@@ -503,14 +504,13 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return { known };
   });
 
-  // The asset identifiers this iPhone's photos the PC holds. Same rule as /assets/check: an asset counts only
+  // Every asset identifier the PC holds, from any pairing. Same rule as /assets/check: an asset counts only
   // while a stored copy is still on disk at the recorded size.
-  async function heldAssetIds(deviceId: string): Promise<Set<string>> {
+  async function heldAssetIds(): Promise<Set<string>> {
     const rows = all<{ asset_id: string; sha256: string }>(
       db,
       `SELECT DISTINCT u.asset_id, f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
-       WHERE u.device_id = ? AND u.asset_id IS NOT NULL AND u.status IN ('verified', 'duplicate')`,
-      deviceId,
+       WHERE u.asset_id IS NOT NULL AND u.status IN ('verified', 'duplicate')`,
     );
     const held = new Set<string>();
     for (const row of rows) {
@@ -519,16 +519,16 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return held;
   }
 
-  // How many of this iPhone's photos the PC holds, so the app can show its own total next to the PC's (REP-02).
+  // How many photos the PC holds, so the app can show its own total next to the PC's (REP-02).
   app.get(`${API}/assets/count`, async (req): Promise<AssetCount> => {
-    const device = requireDevice(req);
-    return { stored: (await heldAssetIds(device.id)).size };
+    requireDevice(req);
+    return { stored: (await heldAssetIds()).size };
   });
 
   // Every held identifier, so the app can compare its library with the PC and list what is missing (coverage).
   app.get(`${API}/assets/held`, async (req): Promise<AssetHeld> => {
-    const device = requireDevice(req);
-    return { assetIds: [...(await heldAssetIds(device.id))] };
+    requireDevice(req);
+    return { assetIds: [...(await heldAssetIds())] };
   });
 
   // ---- admin API (this computer, or LAN with the dashboard password) -----
