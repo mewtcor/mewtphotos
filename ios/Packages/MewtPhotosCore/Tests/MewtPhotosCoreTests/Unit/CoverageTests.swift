@@ -26,6 +26,18 @@ struct CoverageTests {
         #expect(coverage.onPCOnly == 1)
     }
 
+    @Test("a library that changed during the check is counted again, then left unsettled")
+    func settling() {
+        let library = [item("A"), item("B")]
+        #expect(Coverage.settling(library: library, now: ["B", "A"], attempt: 1) == .settled)
+        #expect(Coverage.settling(library: library, now: ["A", "B", "new"], attempt: 1) == .countAgain)
+        #expect(Coverage.settling(library: library, now: ["A"], attempt: 2) == .countAgain)
+        #expect(Coverage.settling(library: library, now: ["A", "new"], attempt: 2) == .countAgain, "Same count, different photo")
+        #expect(Coverage.settling(library: library, now: ["A", "B", "new"], attempt: 3) == .unsettled)
+        #expect(Coverage.settling(library: library, now: ["A", "B"], attempt: 3) == .settled)
+        #expect(Coverage.settling(library: [], now: [], attempt: 1) == .settled)
+    }
+
     @Test("markingHeld promotes a missing item once and never over-counts")
     func markingHeld() {
         let initial = Coverage.compare(library: [item("A"), item("B")], held: ["A"])

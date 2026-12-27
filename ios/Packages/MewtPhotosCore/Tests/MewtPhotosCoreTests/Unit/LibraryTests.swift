@@ -26,6 +26,16 @@ struct LibraryAccessTests {
     }
 }
 
+/// The items of an `/assets/check` request, as identifier to `paired` flag. A missing flag reads as false.
+private func pairFlags(_ body: Data?) throws -> [String: Bool] {
+    struct Body: Decodable {
+        struct Item: Decodable { let assetId: String; let paired: Bool? }
+        let items: [Item]
+    }
+    let items = try JSONDecoder().decode(Body.self, from: try #require(body)).items
+    return Dictionary(uniqueKeysWithValues: items.map { ($0.assetId, $0.paired ?? false) })
+}
+
 @Suite("Known assets")
 struct KnownAssetsTests {
     @Test("answers come back in the same order as the identifiers")
@@ -61,9 +71,8 @@ struct KnownAssetsTests {
         let client = ServerClient(base: URL(string: "http://127.0.0.1:8787")!, transport: fake)
         let known = try await client.knownAssets(key: DeviceKey("tok"), assetIds: ["A", "B"], paired: ["A"])
         #expect(known == [true, false])
-        let body = try #require(await fake.requests().first?.body)
-        let text = String(decoding: body, as: UTF8.self)
-        #expect(text.contains(#""paired":true"#))
+        let sent = await fake.requests().first?.body
+        #expect(try pairFlags(sent) == ["A": true, "B": false])
     }
 
     @Test("a held pair without its companion is not counted as held")
@@ -73,8 +82,9 @@ struct KnownAssetsTests {
         let held = try await client.removingIncompletePairs(from: ["photo", "live", "raw"],
                                                             pairs: ["live", "raw", "notHeld"], key: DeviceKey("tok"))
         #expect(held == ["photo", "raw"])
-        let body = String(decoding: try #require(await fake.requests().first?.body), as: UTF8.self)
-        #expect(!body.contains("photo") && !body.contains("notHeld"))
+        // Without the flag the server checks only the main file, and an incomplete pair would count as backed up.
+        let sent = await fake.requests().first?.body
+        #expect(try pairFlags(sent) == ["live": true, "raw": true])
     }
 
     @Test("a failed pair check throws instead of keeping the held list")

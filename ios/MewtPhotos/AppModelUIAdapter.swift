@@ -142,7 +142,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
     var activeItemProgressText: String? {
         guard let backup = model.backup, backup.running else { return nil }
         if !backup.activeFileName.isEmpty, let totals = cachedRunTotals, totals.considered > 0 {
-            return "\(totals.progressText) · \(backup.activePhaseText)"
+            return totals.progressText(phase: backup.activePhaseText)
         }
         return backup.activePhaseText
     }
@@ -450,14 +450,17 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         if backup.libraryCounts != nil {
             let mapped = backup.librarySnapshot.map { item -> MewtMediaItem in
                 let outcome = outcomeByAsset[item.assetId]
-                let (status, destination, sha) = backup.unresolvedParts.contains(item.assetId)
-                    ? (MewtItemStatus.unavailable, "Missing or unsupported companion files", "Parts unconfirmed")
-                    : Self.describe(
+                var (status, destination, sha) = Self.describe(
                     outcome: outcome,
                     hasCoverage: hasCoverage,
                     isMissing: missingIds.contains(item.assetId),
                     runInScope: runInScope
                 )
+                // Only qualify a positive result. A failed, skipped or pending item keeps its own reason.
+                if backup.unresolvedParts.contains(item.assetId), status == .matched || status == .verified {
+                    (status, destination, sha) = (.unconfirmed, "On the server, but not every part could be confirmed",
+                                                  "Parts unconfirmed")
+                }
                 let ext = ((item.fileName as NSString).pathExtension.uppercased())
                 let kindLabel: String = {
                     switch item.kind {
@@ -585,9 +588,10 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         case .failed: return 0
         case .pending: return 1
         case .unavailable: return 2
-        case .unknown: return 3
-        case .matched: return 4
-        case .verified: return 5
+        case .unconfirmed: return 3
+        case .unknown: return 4
+        case .matched: return 5
+        case .verified: return 6
         }
     }
 

@@ -775,6 +775,14 @@ public struct FloatingGlassDock: View {
         )
         .shadow(color: theme.dockShadow, radius: theme.isLight ? 18 : 24, x: 0, y: theme.isLight ? 8 : 12)
         .padding(.horizontal, 16)
-
+        .padding(.top, 12)
+        // Fade scrolled rows out behind the dock so none show below it.
+        .background {
+            LinearGradient(stops: [.init(color: theme.background.opacity(0), location: 0),
+                                   .init(color: theme.background, location: 0.5)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        }
     }
 }

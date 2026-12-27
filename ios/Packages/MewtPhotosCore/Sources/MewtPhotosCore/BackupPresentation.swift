@@ -11,7 +11,8 @@ public struct BackupPresentation: Sendable {
         public static func supports(kind: ItemKind, companions: Int, hasPairedVideo: Bool, sameFilename: Bool) -> Bool {
             if companions == 0 { return kind != .livePhoto }
             guard companions == 1, !sameFilename else { return false }
-            return kind == .livePhoto ? hasPairedVideo : kind == .photo && !hasPairedVideo
+            // With Live turned off, Photos reports a plain photo but keeps its paired video. Both parts are sent and checked.
+            return kind == .livePhoto ? hasPairedVideo : kind == .photo
         }
 
         /// A server that checked every pair proves the parts of each held item. Otherwise only a completed run can.

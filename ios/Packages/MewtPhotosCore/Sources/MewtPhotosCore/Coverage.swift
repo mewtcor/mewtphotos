@@ -19,6 +19,15 @@ public struct Coverage: Equatable, Sendable {
         return Coverage(missing: missing, held: library.count - missing.count, onPCOnly: held.subtracting(libraryIds).count)
     }
 
+    public enum Settling: Equatable, Sendable { case settled, countAgain, unsettled }
+
+    /// The library can change while the server is answering. A result may be shown only when the identifiers read
+    /// before the check still match those read after it. Counting again is limited, so a busy library ends unsettled.
+    public static func settling(library: [LibraryItem], now: Set<String>, attempt: Int, limit: Int = 3) -> Settling {
+        if Set(library.map(\.assetId)) == now { return .settled }
+        return attempt < limit ? .countAgain : .unsettled
+    }
+
     /// Returns an updated coverage snapshot after the server confirms `assetId` is stored on disk.
     public func markingHeld(_ assetId: String) -> Coverage {
         guard let index = missing.firstIndex(where: { $0.assetId == assetId }) else { return self }

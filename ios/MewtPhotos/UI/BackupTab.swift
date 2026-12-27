@@ -43,6 +43,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
     let onSelectTab: (MewtTab) -> Void
     @Environment(\.mewtTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
     @State private var showingDetails = false
     @State private var showingOriginals = false
 
@@ -126,8 +127,10 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                 Button { showingDetails = true } label: {
                     Label(historyLabel,
                           systemImage: "clock.arrow.circlepath")
-                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        .font(.subheadline.weight(.medium)).underline(showButtonShapes)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .foregroundStyle(theme.accentColor)
                 controls
                 if status.verifyingArchive {
@@ -138,8 +141,10 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                         Text("Originals only")
                         Image(systemName: "info.circle")
                     }
-                    .font(.subheadline).foregroundStyle(theme.textSecondary).frame(minHeight: 44)
+                    .font(.subheadline).underline(showButtonShapes)
+                    .foregroundStyle(theme.textSecondary).frame(minHeight: 44).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
             .multilineTextAlignment(.center)
             storage
@@ -232,6 +237,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                         Image(systemName: "stop.fill").foregroundStyle(theme.err)
                             .frame(width: 52, height: 52).background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
                     }
+                    .buttonStyle(ScalePressButtonStyle())
                     .accessibilityLabel("Stop backup")
                 } else if let action = status.primaryAction {
                     Button { perform(action) } label: {
@@ -262,6 +268,8 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                     Image(systemName: "ellipsis").font(.title3.bold()).foregroundStyle(theme.textPrimary)
                         .frame(width: 52, height: 52).background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Backup options")
             }
             if status.state == .transferring {
@@ -269,7 +277,9 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                 if !dataSource.activeFileName.isEmpty {
                     Text(String(format: "%.1f MB/s", dataSource.transferSpeedMBps)).monospacedDigit()
                 }
-                TransferSparkline(samples: dataSource.speedSamples, accent: accent).accessibilityHidden(true)
+                if dataSource.speedSamples.contains(where: { $0 > 0 }) {
+                    TransferSparkline(samples: dataSource.speedSamples, accent: accent).accessibilityHidden(true)
+                }
                 Text("Keep this screen open while backing up.").foregroundStyle(theme.textSecondary)
             }
         }
@@ -328,16 +338,19 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
 
     private var files: some View {
         let first = dataSource.mediaItems.first?.status
-        let attention = first == .failed || first == .unavailable || first == .pending
+        let attention = first == .failed || first == .unavailable || first == .unconfirmed || first == .pending
         let recent = !attention && !dataSource.recentItems.isEmpty
         let items = (recent ? dataSource.recentItems : dataSource.mediaItems).prefix(3)
         return VStack(spacing: 0) {
             HStack {
                 Text(recent ? "Recent backups" : "Library items").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("View all") { onSelectTab(.library) }
-                    .font(.subheadline.weight(.medium)).foregroundStyle(theme.accentColor)
-                    .frame(minHeight: 44)
+                Button { onSelectTab(.library) } label: {
+                    Text("View all").font(.subheadline.weight(.medium)).underline(showButtonShapes)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.accentColor)
             }
             ForEach(items) { item in
                 ExpandableMediaRow(item: item, accent: accent, isExpanded: expandedItemID == item.id,

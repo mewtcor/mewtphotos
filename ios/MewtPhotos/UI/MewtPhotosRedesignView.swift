@@ -174,7 +174,7 @@ struct ExpandableMediaRow: View {
         case .verified: return theme.ok
         case .failed: return theme.err
         case .pending: return theme.warn
-        case .unavailable: return theme.textSecondary
+        case .unavailable, .unconfirmed: return theme.textSecondary
         }
     }
 
@@ -184,7 +184,7 @@ struct ExpandableMediaRow: View {
         case .verified: return theme.okSoft
         case .failed: return theme.errSoft
         case .pending: return theme.warnSoft
-        case .unavailable: return theme.surfaceControl
+        case .unavailable, .unconfirmed: return theme.surfaceControl
         }
     }
 
@@ -325,7 +325,7 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
         return dataSource.mediaItems.filter { item in
             let matchesFilter: Bool = {
                 switch filter {
-                case .pending: return [MewtItemStatus.pending, .failed, .unavailable].contains(item.status)
+                case .pending: return [MewtItemStatus.pending, .failed, .unavailable, .unconfirmed].contains(item.status)
                 case .verified: return item.status == .verified
                 case .all: return true
                 }
@@ -481,6 +481,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     let onOpenQR: () -> Void
     let onOpenDiagnostics: () -> Void
     @Environment(\.mewtTheme) private var theme
+    @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
 
     @State private var editingAddress: Bool = false
     @State private var draftAddress: String = ""
@@ -534,6 +535,9 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
                     if dataSource.isPaired {
                         Button("Check connection") { dataSource.checkConnection() }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(theme.accentColor)
+                            .underline(showButtonShapes)
                             .disabled(dataSource.isPairingBusy || dataSource.isBackingUp)
                     }
                     if !dataSource.isPaired {
@@ -615,6 +619,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(theme.textSecondary)
                                     .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
+                                    .buttonStyle(.plain)
 
                                 Button("Save") {
                                     dataSource.saveServerAddress(draftAddress)
@@ -624,6 +629,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(theme.ctaForeground)
                                 .background(RoundedRectangle(cornerRadius: 10).fill(theme.ctaFill))
+                                .buttonStyle(.plain)
                                 .disabled(dataSource.isPairingBusy || draftAddress.isEmpty)
                             }
                         }

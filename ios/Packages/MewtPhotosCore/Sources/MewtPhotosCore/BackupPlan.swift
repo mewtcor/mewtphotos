@@ -108,6 +108,11 @@ public struct RunTotals: Codable, Equatable, Sendable {
         return problems == 0 ? sent : "\(sent) · \(problems) not sent"
     }
 
+    /// Progress with the current phase. Once nothing is pending, only the closing library check remains.
+    public func progressText(phase: String) -> String {
+        "\(progressText) · \(finished ? "Finishing…" : phase)"
+    }
+
     /// True once nothing is left pending: the run has finished and the totals are final.
     public var finished: Bool { pending == 0 }
 

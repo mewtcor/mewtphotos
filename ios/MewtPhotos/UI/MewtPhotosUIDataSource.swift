@@ -12,6 +12,8 @@ public enum MewtItemStatus: String {
     case verified
     case failed
     case unavailable
+    /// On the server, but this version cannot confirm every part of it.
+    case unconfirmed
 
     public var label: String {
         switch self {
@@ -21,6 +23,7 @@ public enum MewtItemStatus: String {
         case .verified: return "Verified"
         case .failed: return "Failed"
         case .unavailable: return "Unavailable"
+        case .unconfirmed: return "Check parts"
         }
     }
 }

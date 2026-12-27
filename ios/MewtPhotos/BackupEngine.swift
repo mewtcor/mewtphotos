@@ -208,24 +208,34 @@ final class BackupModel {
     }
 
     private func compareCoverage(pairing: AppModel, completed: (record: RunRecord, pairs: Set<String>, resumed: Bool)? = nil) async {
+        var attempt = 1
+        while await compareCoverageOnce(pairing: pairing, completed: completed, attempt: attempt) == .countAgain {
+            attempt += 1
+        }
+    }
+
+    /// One read of the library and one server check. Returns `.countAgain` when the library changed in between.
+    private func compareCoverageOnce(pairing: AppModel,
+                                     completed: (record: RunRecord, pairs: Set<String>, resumed: Bool)?,
+                                     attempt: Int) async -> Coverage.Settling {
         let scope = pairing.pairingScope
         let revision = evidenceRevision
         coverageScope = nil
         coverageParts = .identifiersOnly
 
         let (items, pairs, unresolved) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
-        guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+        guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
         unresolvedParts = unresolved
         librarySnapshot = items
         libraryCounts = (items.count, items.filter(\.hidden).count)
 
-        guard pairing.pairedInfo != nil else { return }
+        guard pairing.pairedInfo != nil else { return .unsettled }
         guard let connection = await pairing.connection() else {
-            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
             coverage = nil
             pcCount = nil
             coverageFailed = true
-            return
+            return .unsettled
         }
         do {
             var held = try await connection.client.heldAssetIds(key: connection.key)
@@ -233,7 +243,17 @@ final class BackupModel {
             if checksPairs {
                 held = try await connection.client.removingIncompletePairs(from: held, pairs: pairs, key: connection.key)
             }
-            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            let current = await Task.detached(priority: .userInitiated) {
+                Set(BackupModel.libraryAssets().map(\.localIdentifier))
+            }.value
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
+            let settling = Coverage.settling(library: items, now: current, attempt: attempt)
+            guard settling == .settled else {
+                // An older result must not stand in for a library that has since changed.
+                coverage = nil
+                coverageFailed = false
+                return settling
+            }
             coverage = Coverage.compare(library: items, held: held)
             let completedRun = completed.map {
                 BackupPresentation.Parts.afterBackup($0.record, resumed: $0.resumed, plannedPairs: $0.pairs,
@@ -243,9 +263,11 @@ final class BackupModel {
                                              completedRun: completedRun)
             coverageScope = scope
             coverageFailed = false
+            return .settled
         } catch {
-            guard scope == pairing.pairingScope, revision == evidenceRevision else { return }
+            guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
             coverageFailed = true
+            return .unsettled
         }
     }
 

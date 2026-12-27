@@ -227,6 +227,10 @@ struct BackupPresentationTests {
         #expect(supports(.photo, 0, false, false))
         #expect(supports(.photo, 1, false, false))
         #expect(supports(.livePhoto, 1, true, false))
+        #expect(supports(.photo, 1, true, false), "A Live Photo with Live turned off keeps its video")
+        #expect(!supports(.photo, 2, true, false))
+        #expect(!supports(.photo, 1, true, true))
+        #expect(!supports(.video, 1, true, false))
         #expect(!supports(.livePhoto, 0, false, false))
         #expect(!supports(.livePhoto, 1, false, false))
         #expect(!supports(.livePhoto, 2, true, false))
@@ -255,6 +259,10 @@ struct BackupPresentationTests {
         #expect(RunTotals.tally([.alreadyOnPC, .verified, .pending, .pending]).progressText == "1 of 3 originals sent")
         #expect(RunTotals.tally([.verified, .failed("network"), .pending]).progressText
                 == "1 of 3 originals sent · 1 not sent")
+        #expect(RunTotals.tally([.verified, .pending]).progressText(phase: "Uploading…")
+                == "1 of 2 originals sent · Uploading…")
+        #expect(RunTotals.tally([.alreadyOnPC, .verified]).progressText(phase: "Uploading…")
+                == "1 of 1 originals sent · Finishing…")
     }
 
     @Test func onlyANewRunWithUnchangedOriginalsCanConfirmParts() {
