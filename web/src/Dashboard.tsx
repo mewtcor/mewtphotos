@@ -1,4 +1,4 @@
-// The Windows-side dashboard, served only to the computer the backup app runs on.
+// The dashboard: open on the computer the backup app runs on, or from the home network after a password login.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API, type Overview, type PairingInfo, type SessionSummary, type Settings } from '../../shared/schemas.ts';
 import { api, ApiError, formatBytes, formatTime } from './api.ts';
@@ -19,7 +19,7 @@ function Connect({ pairing, server }: { pairing: PairingInfo | null; server: Ove
     return (
       <section className="card warn">
         <h2>iPhone cannot connect yet</h2>
-        <p>No Wi-Fi or Ethernet address was found on this computer. Connect it to the same Wi-Fi network as the iPhone, then restart the backup app.</p>
+        <p>No Wi-Fi or Ethernet address was found on the server. Connect it to the same network as the iPhone, then restart Mewt Photos on the server.</p>
       </section>
     );
   }
@@ -29,13 +29,13 @@ function Connect({ pairing, server }: { pairing: PairingInfo | null; server: Ove
       <div>
         <h2>Connect the iPhone</h2>
         <ol>
-          <li>Put the iPhone on the same Wi-Fi network as this computer.</li>
+          <li>Put the iPhone on the same network as the server.</li>
           <li>Scan the QR code with the iPhone camera, or open <code>{server.lanUrl}</code> in Safari.</li>
           <li>First time only: confirm the pairing code <code className="code">{pairing.code}</code></li>
         </ol>
         <p className="muted small">The code changes after each use and every 10 minutes. An already-paired iPhone just opens the page.</p>
         <p className="muted small">Traffic uses plain HTTP: it never leaves your local network, but it is not encrypted. Use it on Wi-Fi you trust.</p>
-        <p className="muted small">iPhone cannot open the page? Check both devices are on the same Wi-Fi (not a guest network), and that Windows Firewall allows Node.js on <i>Private</i> networks. See docs/troubleshooting.md.</p>
+        <p className="muted small">iPhone cannot open the page? Check both devices are on the same Wi-Fi (not a guest network), and that the server’s firewall allows connections from your local network. See docs/troubleshooting.md.</p>
       </div>
     </section>
   );
@@ -109,7 +109,52 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
   );
 }
 
+function LoginForm({ onLoggedIn }: { onLoggedIn: () => void }) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api('POST', '/admin/login', { password });
+      onLoggedIn();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'The backup app is not responding. Is it still running?');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="dash">
+      <h1>iPhone Photo Backup</h1>
+      <form className="card" onSubmit={submit}>
+        <h2>Dashboard login</h2>
+        <label>
+          Dashboard password
+          <input type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        <p><button className="primary" disabled={busy || !password}>Log in</button> {error && <span className="bad">{error}</span>}</p>
+      </form>
+    </main>
+  );
+}
+
+/** Shows the login form when the server asks for one (another device on the home network). */
 export function Dashboard() {
+  const [needLogin, setNeedLogin] = useState(false);
+  const [session, setSession] = useState(0);
+  if (needLogin) {
+    return <LoginForm onLoggedIn={() => {
+      setNeedLogin(false);
+      setSession((n) => n + 1); // remount so the live connection reopens with the new cookie
+    }} />;
+  }
+  return <DashboardView key={session} onLoginRequired={() => setNeedLogin(true)} />;
+}
+
+function DashboardView({ onLoginRequired }: { onLoginRequired: () => void }) {
   const [data, setData] = useState<Overview | null>(null);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [error, setError] = useState('');
@@ -127,8 +172,9 @@ export function Dashboard() {
       if (!overview.verifyRunning) setVerifyProgress(null);
       setError('');
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return onLoginRequired();
       setError(err instanceof ApiError && err.status === 403
-        ? 'The dashboard can only be opened on the Windows computer running the backup app (http://127.0.0.1). On the iPhone, open the main page instead.'
+        ? 'The dashboard can only be opened on the computer running the backup app (http://127.0.0.1), unless a dashboard password has been set on it. On the iPhone, open the main page instead.'
         : 'The backup app is not responding. Is it still running?');
     }
   }
@@ -161,6 +207,11 @@ export function Dashboard() {
     setStopped(true);
   }
 
+  async function logout() {
+    await api('POST', '/admin/logout').catch(() => undefined);
+    onLoginRequired();
+  }
+
   if (stopped) return <main className="dash"><h1>iPhone Photo Backup</h1><div className="card ok"><b>The backup app has been stopped.</b> You can close this tab. Start it again with “Start Backup”.</div></main>;
   if (error && !data) return <main className="dash"><h1>iPhone Photo Backup</h1><div className="card warn">{error}</div></main>;
   if (!data) return <main className="dash"><p className="muted">Loading…</p></main>;
@@ -176,9 +227,10 @@ export function Dashboard() {
         <span className={`badge ${live ? 'verified' : 'failed'}`}>{live ? 'Server running' : 'Server not responding'}</span>
         <span className="muted small">v{server.version} · port {server.port} · started {formatTime(server.startedAt)}</span>
         <button className="stop" onClick={() => void stop()}>Stop backup app</button>
+        {server.adminAccess === 'session' && <button className="logout" onClick={() => void logout()}>Log out</button>}
       </header>
       {error && <div className="card warn">{error}</div>}
-      {server.restartRequired && <div className="card warn"><b>Server restart required.</b> This computer’s network address changed. Close the backup app, start it again, and reconnect the iPhone.</div>}
+      {server.restartRequired && <div className="card warn"><b>Server restart required.</b> The server’s network address changed. Restart Mewt Photos on the server, then reconnect the iPhone.</div>}
 
       <Connect pairing={pairing} server={server} />
 

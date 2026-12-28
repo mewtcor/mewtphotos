@@ -52,10 +52,13 @@ export function pickLanAddress(): string | null {
       }
     }
   }
-  const virtual = /vethernet|wsl|virtualbox|vmware|hyper-v|docker|bluetooth|tailscale|zerotier|vpn/i;
+  const virtual = /vethernet|wsl|virtualbox|vmware|hyper-v|docker|br-|virbr|veth|bluetooth|tailscale|zerotier|vpn/i;
   const real = candidates.filter((c) => !virtual.test(c.name));
   const pool = real.length > 0 ? real : candidates;
-  return (pool.find((c) => /wi-?fi|wlan|wireless/i.test(c.name)) ?? pool[0])?.address ?? null;
+  const preferred = process.platform === 'linux'
+    ? pool.find((c) => /^(en|eth)/i.test(c.name)) ?? pool.find((c) => /wi-?fi|wlan|wireless|^wl/i.test(c.name))
+    : pool.find((c) => /wi-?fi|wlan|wireless/i.test(c.name));
+  return (preferred ?? pool[0])?.address ?? null;
 }
 
 // ---- credentials ---------------------------------------------------------
@@ -74,11 +77,33 @@ const CODE_TTL_MS = 10 * 60 * 1000;
 const MAX_FAILURES = 8;
 const FAILURE_WINDOW_MS = 5 * 60 * 1000;
 
+/** Per-address brute-force throttling: at most MAX_FAILURES wrong guesses per FAILURE_WINDOW_MS. */
+export class FailureThrottle {
+  private failures = new Map<string, { count: number; resetAt: number }>();
+
+  /** Throws 429 with `message` while this address is locked out. */
+  check(ip: string, message: string): void {
+    const entry = this.failures.get(ip);
+    if (entry && Date.now() < entry.resetAt && entry.count >= MAX_FAILURES) throw new HttpError(429, 'too_many_attempts', message);
+  }
+
+  fail(ip: string): void {
+    const now = Date.now();
+    const entry = this.failures.get(ip);
+    if (!entry || now >= entry.resetAt) this.failures.set(ip, { count: 1, resetAt: now + FAILURE_WINDOW_MS });
+    else entry.count++;
+  }
+
+  succeed(ip: string): void {
+    this.failures.delete(ip);
+  }
+}
+
 /** One-time pairing code shown on the dashboard, plus per-address brute-force throttling. */
 export class Pairing {
   private code = '';
   private expiresAt = 0;
-  private failures = new Map<string, { count: number; resetAt: number }>();
+  private throttle = new FailureThrottle();
 
   current(): { code: string; expiresAt: number } {
     if (Date.now() >= this.expiresAt) this.rotate();
@@ -87,19 +112,14 @@ export class Pairing {
 
   /** Throws 429 when throttled, 403 on a wrong code; rotates the code on success. */
   consume(input: string, ip: string): void {
-    const now = Date.now();
-    const entry = this.failures.get(ip);
-    if (entry && now < entry.resetAt && entry.count >= MAX_FAILURES) {
-      throw new HttpError(429, 'too_many_attempts', 'Too many wrong pairing codes. Wait a few minutes and try again.');
-    }
+    this.throttle.check(ip, 'Too many wrong pairing codes. Wait a few minutes and try again.');
     const expected = Buffer.from(this.current().code);
     const given = Buffer.from(input.toUpperCase().replace(/[^A-Z0-9]/g, ''));
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      if (!entry || now >= entry.resetAt) this.failures.set(ip, { count: 1, resetAt: now + FAILURE_WINDOW_MS });
-      else entry.count++;
+      this.throttle.fail(ip);
       throw new HttpError(403, 'bad_pairing_code', 'That pairing code is wrong or has expired. Check the dashboard for the current code.');
     }
-    this.failures.delete(ip);
+    this.throttle.succeed(ip);
     this.rotate();
   }
 

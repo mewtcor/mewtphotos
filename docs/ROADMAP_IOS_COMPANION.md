@@ -1,10 +1,14 @@
-# Roadmap: native iOS companion app
+# Native iOS companion · original proposal
 
-**Status: plan only. Nothing here is built, and nothing should be built until explicitly approved.**
-No Swift, Xcode, or iOS dependency exists in this repository.
+**Historical design.** The native app now lives in [ios/MewtPhotos](../ios/MewtPhotos/).
+Use the [Boreal implementation plan](boreal.md) for current design decisions,
+the [build log](ios-builds.md) for device results and the [API reference](api.md) for
+server behaviour.
 
-Everything below is a design proposal based on Apple's documented frameworks. It has not been
-prototyped; items marked *(verify)* are assumptions to confirm early in milestone 1.
+The original proposals below preserve the design history. In particular, limited-access
+backup, edited renders, iCloud downloads, change tokens and background transfers should
+not be assumed available. The current app requires full access for a backup, sends
+originals and treats an unreadable iCloud-only resource as unavailable.
 
 ## Why a native app
 
@@ -98,7 +102,7 @@ Do not promise automatic, continuous, or scheduled-to-the-minute backups.
 
 ## 7. Local pairing and security
 
-- **Discovery:** the server would advertise `_photosync._tcp` via Bonjour; the app browses with
+- **Discovery:** the server would advertise `_mewtphotos._tcp` via Bonjour; the app browses with
   `NWBrowser`. Requires `NSLocalNetworkUsageDescription` and `NSBonjourServices` in Info.plist.
   On Windows, advertising needs an mDNS responder: either a pure-JS library inside the server or the
   existing Bonjour service used **read-only through its API**. The existing Bonjour installation must

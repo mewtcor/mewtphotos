@@ -1,7 +1,7 @@
 # Troubleshooting
 
 The dashboard's **Log** and **Failed uploads** sections show the reason for most problems.
-The full log is `%LOCALAPPDATA%\PhotoSync\server.log`.
+The full log is `%LOCALAPPDATA%\MewtPhotos\server.log`.
 
 ## The iPhone cannot open the page
 
@@ -25,6 +25,18 @@ Work down this list:
    not Public, or the firewall rule above does not apply.
 6. **Quick test from the PC:** open `http://<iPhone address shown in the window>/api/v1/health` in the
    PC's browser. If that works but the iPhone cannot connect, the cause is items 2 to 5.
+
+## The iPhone app says "connection issue" after switching to the Mac mini
+
+The laptop and the Mac mini each keep their own pairings. Changing the address alone is not enough: pair
+once with the Mac mini's code. See [Mac mini setup, section 5](setup-linux-mint.md#5-pointing-the-iphone-app-at-the-mac-mini).
+If Safari on the phone shows `{"ok":true,...}` at `http://192.168.4.20:8788/api/v1/health`, the network is fine
+and pairing is the fix.
+
+## The Mac mini dashboard asks for a pairing code
+
+You are on the phone pairing page (`http://192.168.4.20:8788/`). The dashboard is at
+`http://192.168.4.20:8788/dashboard` and asks for the dashboard password instead.
 
 ## "Server restart required"
 
@@ -78,6 +90,6 @@ iPhone actually delivers.
 
 ## Starting over
 
-Stop the app and delete `%LOCALAPPDATA%\PhotoSync`. Your photos in the backup folder are untouched,
+Stop the app and delete `%LOCALAPPDATA%\MewtPhotos`. Your photos in the backup folder are untouched,
 but hashes, history and pairings are gone, and previously backed-up photos will be stored again
 (under collision-safe names only if their content differs; identical files are adopted, not duplicated).

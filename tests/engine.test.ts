@@ -516,7 +516,7 @@ describe('completeness reporting', () => {
     let summary = (await s.phone({ method: 'GET', url: `${API}/sessions/${session}` })).json() as SessionSummary;
     expect(summary).toMatchObject({ selected: 2, submitted: 1, verified: 1, libraryCount: null, libraryCoverageVerified: false });
     expect(summary.message).toContain('1 of 2 selected files');
-    expect(summary.message).toContain('1 never reached this computer');
+    expect(summary.message).toContain('1 never reached the server');
 
     await s.upload(session, 'b.jpg', randomBytes(10));
     summary = (await s.phone({ method: 'POST', url: `${API}/sessions/${session}/complete`, payload: {} })).json() as SessionSummary;

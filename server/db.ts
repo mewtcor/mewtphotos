@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS logs (
   code TEXT NOT NULL,
   message TEXT NOT NULL
 );
+
+-- Dashboard logins from other home devices; only the SHA-256 of each cookie token is kept.
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 `;
 
 export function openDb(file: string): Db {
@@ -84,13 +91,21 @@ export function openDb(file: string): Db {
 
 /**
  * Numbered upgrades for databases written by earlier versions. Step N runs once, inside one transaction,
- * and sets user_version to N+1. Steps only add columns, so existing rows are kept as they are.
+ * and sets user_version to N+1. Steps only add columns or indexes, so existing rows are kept as they are.
  */
 const MIGRATIONS: Array<(db: Db) => void> = [
   (db) => {
     addColumn(db, 'uploads', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
     addColumn(db, 'uploads', 'pair_id', 'TEXT');
     addColumn(db, 'uploads', 'pair_name', 'TEXT');
+  },
+  (db) => {
+    db.exec('CREATE INDEX IF NOT EXISTS uploads_pair ON uploads(device_id, pair_id)');
+  },
+  // Lookups across every pairing, so a reinstalled app finds what an earlier pairing backed up.
+  (db) => {
+    db.exec('CREATE INDEX IF NOT EXISTS uploads_asset_any ON uploads(asset_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS uploads_pair_any ON uploads(pair_id)');
   },
 ];
 

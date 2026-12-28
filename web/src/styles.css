@@ -79,3 +79,4 @@ th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--lin
 details.hint { margin: 10px 0; }
 details.hint summary { font-weight: 500; color: var(--accent); }
 button.stop { margin-left: auto; padding: 6px 12px; font-size: 0.9rem; }
+button.logout { padding: 6px 12px; font-size: 0.9rem; }

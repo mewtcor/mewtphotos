@@ -29,6 +29,35 @@ export interface Ctx {
 }
 
 const STALE_UPLOAD_MS = 7 * 24 * 60 * 60 * 1000;
+/** Per-server in-memory caches keyed by Ctx so tests and restarts start clean. */
+const streamedHashesByCtx = new WeakMap<Ctx, Map<string, string>>();
+const dirCacheByCtx = new WeakMap<Ctx, Map<string, { entries: Map<string, string>; ts: number }>>();
+const DIR_CACHE_TTL_MS = 15_000;
+
+function streamedHashes(ctx: Ctx): Map<string, string> {
+  let map = streamedHashesByCtx.get(ctx);
+  if (!map) {
+    map = new Map();
+    streamedHashesByCtx.set(ctx, map);
+  }
+  return map;
+}
+
+async function dirEntriesLower(ctx: Ctx, dir: string): Promise<Map<string, string>> {
+  let cache = dirCacheByCtx.get(ctx);
+  if (!cache) {
+    cache = new Map();
+    dirCacheByCtx.set(ctx, cache);
+  }
+  const now = Date.now();
+  const cached = cache.get(dir);
+  if (cached && now - cached.ts < DIR_CACHE_TTL_MS) return cached.entries;
+  const list = await readdir(dir).catch(() => [] as string[]);
+  const entries = new Map<string, string>();
+  for (const name of list) entries.set(name.toLowerCase(), name);
+  cache.set(dir, { entries, ts: now });
+  return entries;
+}
 /** A chunk that receives no bytes for this long is abandoned so the upload can be resumed. */
 export const timeouts = { chunkIdleMs: 60_000 };
 /** Test seam: lets a test fail the final move once, to prove the upload goes back to resumable (SRV-05). */
@@ -76,8 +105,9 @@ function classify(ctx: Ctx, filename: string, err: unknown): HttpError {
     return new HttpError(507, 'insufficient_space', 'The backup drive is full.');
   }
   if (code === 'EACCES' || code === 'EPERM') {
-    ctx.log('error', 'permission_denied', `Windows denied access while saving "${filename}". Check that the backup folder is writable and not blocked by antivirus or Controlled Folder Access.`);
-    return new HttpError(500, 'permission_denied', 'Windows denied access to the backup folder.');
+    const windows = process.platform === 'win32';
+    ctx.log('error', 'permission_denied', `${windows ? 'Windows' : 'The server'} denied access while saving "${filename}". Check that the backup folder is writable${windows ? ' and not blocked by antivirus or Controlled Folder Access' : ' by the server'}.`);
+    return new HttpError(500, 'permission_denied', 'The server was denied access to the backup folder.');
   }
   if (code === 'UPLOAD_TIMEOUT') {
     ctx.log('warn', 'upload_timeout', `Upload timed out: no data arrived for ${timeouts.chunkIdleMs / 1000}s while receiving "${filename}". Check the Wi-Fi signal; the upload can resume.`);
@@ -129,7 +159,9 @@ export async function createUpload(ctx: Ctx, device: DeviceRow, body: z.infer<ty
       ? get<UploadRow>(ctx.db, `SELECT * FROM uploads WHERE session_id = ? AND asset_id = ? AND size = ? AND status IN ('verified', 'duplicate') LIMIT 1`, body.sessionId, body.assetId, body.size)
       : undefined;
   // Reported as a duplicate, as a re-announced known hash always has been: nothing new was stored.
-  if (same) return { ...resultOf(ctx, same.id), status: 'duplicate' };
+  // Except a pair's main file with the same bytes as its other part: it needs its own record, or the photo never counts.
+  const otherPart = !!body.assetId && same?.asset_id === null && same.pair_id === body.assetId;
+  if (same && !otherPart) return { ...resultOf(ctx, same.id), status: 'duplicate' };
   const now = Date.now();
   const id = randomUUID();
   const insert = (status: string, tempPath: string, extra: { sha256?: string; fileId?: number } = {}) =>
@@ -217,13 +249,19 @@ export async function appendChunk(ctx: Ctx, upload: UploadRow, offset: number, b
       throw new HttpError(409, 'offset_mismatch', 'Upload offset does not match the data on disk.', { offset: current });
     }
     let written = offset;
+    const hashes = streamedHashes(ctx);
+    hashes.delete(upload.id);
+    const hasher = offset === 0 ? createHash('sha256') : null;
     const counter = new Transform({
       transform(chunk: Buffer, _enc, done) {
         armIdleTimer();
         written += chunk.length;
         ctx.bytesIn += chunk.length;
         if (written > upload.size) done(new HttpError(413, 'too_much_data', 'More data was sent than the declared file size.'));
-        else done(null, chunk);
+        else {
+          hasher?.update(chunk);
+          done(null, chunk);
+        }
       },
     });
     const fail = (code: string) => counter.destroy(Object.assign(new Error(code), { code }));
@@ -241,15 +279,22 @@ export async function appendChunk(ctx: Ctx, upload: UploadRow, offset: number, b
     armIdleTimer();
     try {
       body.pipe(counter);
-      await pipeline(counter, createWriteStream(upload.temp_path, { flags: 'r+', start: offset }));
+      await pipeline(counter, createWriteStream(upload.temp_path, { flags: 'r+', start: offset, highWaterMark: 256 * 1024 }));
     } catch (err) {
       body.unpipe(counter);
       if (errorCode(err) === 'UPLOAD_TIMEOUT') body.destroy();
       else body.resume(); // discard the rest of this request so the error response can be delivered
       throw err;
     }
-    run(ctx.db, 'UPDATE uploads SET updated_at = ? WHERE id = ?', Date.now(), upload.id);
-    return await currentOffset(upload);
+    const now = Date.now();
+    if (now - upload.updated_at >= 5_000) {
+      run(ctx.db, 'UPDATE uploads SET updated_at = ? WHERE id = ?', now, upload.id);
+    }
+    const finalOffset = await currentOffset(upload);
+    if (hasher && written === upload.size && finalOffset === upload.size) {
+      hashes.set(upload.id, hasher.digest('hex'));
+    }
+    return finalOffset;
   } catch (err) {
     throw classify(ctx, upload.filename, err);
   } finally {
@@ -346,11 +391,18 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
   await mkdir(dir, { recursive: true });
 
   // Collision-safe name: never replace a different file; adopt an identical one.
+  // Match case-insensitively even on Linux ext4 so backups stay portable across Windows/macOS/Linux.
+  // Directory listings are cached briefly per folder and updated as files land; statOrNull still guards every candidate.
+  const existingByLower = await dirEntriesLower(ctx, dir);
+
   const { name: stem, ext } = path.parse(upload.filename);
   let target = '';
   let adopted = false;
-  if (mate) {
-    const candidate = resolveInside(dir, `${path.parse(mate.path).name}${ext}`);
+  // Two originals of one type cannot share a stem: the later one keeps its own name beside the other.
+  if (mate && path.extname(mate.path).toLowerCase() !== ext.toLowerCase()) {
+    const desiredName = `${path.parse(mate.path).name}${ext}`;
+    const existingName = existingByLower.get(desiredName.toLowerCase());
+    const candidate = resolveInside(dir, existingName ?? desiredName);
     const st = await statOrNull(candidate);
     if (!st) target = candidate;
     else if (st.isFile() && st.size === upload.size && (await hashFile(candidate)) === sha256) {
@@ -364,8 +416,10 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
     for (let n = 1; n <= 10_000 && !target; n++) {
       const stemN = n === 1 ? stem : `${stem} (${n})`;
       // A pair's first part also needs the other part's name free, so the two still match when stored.
-      if (pairExt && (await statOrNull(resolveInside(dir, `${stemN}${pairExt}`)))) continue;
-      const candidate = resolveInside(dir, `${stemN}${ext}`);
+      if (pairExt && pairExt.toLowerCase() !== ext.toLowerCase() && existingByLower.has(`${stemN}${pairExt}`.toLowerCase())) continue;
+      const desiredName = `${stemN}${ext}`;
+      const existingName = existingByLower.get(desiredName.toLowerCase());
+      const candidate = resolveInside(dir, existingName ?? desiredName);
       const st = await statOrNull(candidate);
       if (!st) target = candidate;
       else if (st.isFile() && st.size === upload.size && (await hashFile(candidate)) === sha256) {
@@ -403,6 +457,8 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
     }
   }
   commitStored(ctx, upload, sha256, target, e2e, when.capturedAt, when.source);
+  const placedName = path.basename(target);
+  existingByLower.set(placedName.toLowerCase(), placedName);
   ctx.log('info', 'stored', `Stored and verified "${upload.filename}" at ${target}.`);
 }
 
@@ -421,7 +477,10 @@ export async function finishUpload(ctx: Ctx, upload: UploadRow, clientSha256: st
       throw new HttpError(409, 'incomplete', `Only ${offset} of ${upload.size} bytes have been received.`, { offset });
     }
     await syncFile(upload.temp_path);
-    const sha256 = await hashFile(upload.temp_path);
+    const hashes = streamedHashes(ctx);
+    const streamedSha = hashes.get(upload.id);
+    hashes.delete(upload.id);
+    const sha256 = streamedSha ?? (await hashFile(upload.temp_path));
     if (clientSha256 && clientSha256 !== sha256) {
       await rm(upload.temp_path, { force: true });
       markFailed(ctx, upload.id, 'hash_mismatch');
@@ -453,6 +512,7 @@ export async function finishUpload(ctx: Ctx, upload: UploadRow, clientSha256: st
 export async function cancelUpload(ctx: Ctx, upload: UploadRow): Promise<void> {
   if (upload.status !== 'receiving') return;
   if (ctx.active.has(upload.id)) throw new HttpError(409, 'upload_busy', 'This upload is being written; try again in a moment.');
+  streamedHashes(ctx).delete(upload.id);
   run(ctx.db, `UPDATE uploads SET status = 'cancelled', updated_at = ? WHERE id = ?`, Date.now(), upload.id);
   await rm(upload.temp_path, { force: true });
   ctx.emit('change');
@@ -524,7 +584,7 @@ export function sessionSummary(db: Db, sessionId: string): SessionSummary | null
     if (failed > 0) parts.push(`${failed} failed`);
     if (s.unavailable_count > 0) parts.push(`${s.unavailable_count} could not be read on the iPhone`);
     const missing = selected - safe - failed - s.unavailable_count - n('cancelled');
-    if (missing > 0) parts.push(`${missing} never reached this computer`);
+    if (missing > 0) parts.push(`${missing} never reached the server`);
     if (n('cancelled') > 0) parts.push(`${n('cancelled')} cancelled`);
     message = `${parts.join('; ')}. Complete iPhone photo library coverage has not been verified.`;
   }

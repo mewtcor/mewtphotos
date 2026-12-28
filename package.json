@@ -1,5 +1,5 @@
 {
-  "name": "photosync",
+  "name": "mewtphotos",
   "version": "0.1.0",
   "description": "Wireless iPhone photo backup to a Windows PC over local Wi-Fi",
   "private": true,
@@ -13,7 +13,8 @@
     "dev:web": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "node --disable-warning=ExperimentalWarning server/verify-cli.ts"
+    "verify": "node --disable-warning=ExperimentalWarning server/verify-cli.ts",
+    "set-admin-password": "node --disable-warning=ExperimentalWarning server/set-admin-password.ts"
   },
   "dependencies": {
     "@fastify/static": "^10.1.6",
