@@ -316,7 +316,11 @@ public extension Color {
 
 struct MewtBackground: View {
     let appearance: MewtTheme
+    let glowOpacity: Double
+    let isBusy: Bool
     @Environment(\.mewtTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -328,7 +332,7 @@ struct MewtBackground: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                .overlay { BorealAurora(isNight: !theme.isLight) }
+                .overlay { aurora }
                 .ignoresSafeArea()
             } else {
                 theme.background.ignoresSafeArea()
@@ -339,40 +343,84 @@ struct MewtBackground: View {
                     endRadius: 280
                 )
                 .ignoresSafeArea()
+                aurora.ignoresSafeArea()
             }
         }
         .allowsHitTesting(false)
     }
+
+    private var aurora: some View {
+        BorealAurora(isNight: !theme.isLight, isBusy: isBusy, isMoving: scenePhase == .active && !reduceMotion)
+            .opacity(glowOpacity)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 1.4), value: glowOpacity)
+    }
 }
 
+/// Three soft bands drifting behind the folder. Gradients rather than live blurs, because this runs for as
+/// long as a backup does.
 private struct BorealAurora: View {
     let isNight: Bool
+    let isBusy: Bool
+    let isMoving: Bool
+    /// Half cycles of 15 seconds, banked so that a change of speed never makes the bands jump.
+    @State private var banked: Double = 0
+    @State private var since = Date()
+    @State private var rate: Double = 0
 
     var body: some View {
-        ZStack {
-            Ellipse()
-                .fill(Color(hex: isNight ? 0x4FE7CE : 0x8EEED4).opacity(isNight ? 0.12 : 0.20))
-                .frame(width: 520, height: 150)
-                .blur(radius: 38)
-                .rotationEffect(.degrees(-18))
-                .offset(x: -65, y: -115)
-            Ellipse()
-                .fill(Color(hex: isNight ? 0x8A6BEA : 0xB7ADFF).opacity(isNight ? 0.09 : 0.14))
-                .frame(width: 430, height: 130)
-                .blur(radius: 38)
-                .rotationEffect(.degrees(18))
-                .offset(x: 100, y: -45)
-            Ellipse()
-                .fill(Color(hex: isNight ? 0x499CEB : 0x75CAFF).opacity(isNight ? 0.08 : 0.12))
-                .frame(width: 420, height: 125)
-                .blur(radius: 38)
-                .rotationEffect(.degrees(-12))
-                .offset(x: -80, y: 35)
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isMoving)) { context in
+            bands(at: travel(at: context.date))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .offset(y: 150)
+        .onAppear { retune() }
+        .onChange(of: isMoving) { _, _ in retune() }
+        .onChange(of: isBusy) { _, _ in retune() }
+        .onDisappear {
+            banked = travel(at: Date())
+            rate = 0
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func travel(at date: Date) -> Double {
+        banked + max(0, date.timeIntervalSince(since)) * rate
+    }
+
+    private func retune() {
+        let now = Date()
+        banked = travel(at: now)
+        since = now
+        rate = isMoving ? (isBusy ? 2.8 : 1) / 15 : 0
+    }
+
+    private func bands(at travel: Double) -> some View {
+        ZStack {
+            band(isNight ? 0x4FE7CE : 0x8EEED4, width: 620, height: 230, x: -65, y: -90, tilt: -18,
+                 progress: ease(travel))
+            band(isNight ? 0x8A6BEA : 0xB7ADFF, width: 520, height: 200, x: 90, y: -10, tilt: 16,
+                 progress: ease(1 - travel - 0.67))
+            band(isNight ? 0x499CEB : 0x75CAFF, width: 540, height: 200, x: -60, y: 75, tilt: -12,
+                 progress: ease(travel + 0.4))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .offset(y: 130)
+    }
+
+    /// 0 to 1 and back, easing at both ends.
+    private func ease(_ travel: Double) -> Double {
+        (1 - cos(Double.pi * travel)) / 2
+    }
+
+    private func band(_ hex: UInt32, width: CGFloat, height: CGFloat, x: CGFloat, y: CGFloat,
+                      tilt: Double, progress: Double) -> some View {
+        let p = CGFloat(progress)
+        return Ellipse()
+            .fill(EllipticalGradient(colors: [Color(hex: hex, alpha: 0.6), Color(hex: hex, alpha: 0)],
+                                     center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
+            .frame(width: width, height: height)
+            .scaleEffect(x: 1, y: 0.84 + 0.46 * p)
+            .rotationEffect(.degrees(tilt - 14 + 28 * progress))
+            .offset(x: x - 48 + 96 * p, y: y + 28 - 45 * p)
     }
 }
 

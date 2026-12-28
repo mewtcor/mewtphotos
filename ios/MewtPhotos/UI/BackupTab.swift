@@ -35,10 +35,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
     @ObservedObject var dataSource: DataSource
     let accent: MewtAccent
     let appearance: MewtTheme
-    let toggleAppearance: () -> Void
-    let hasUnreadAlerts: Bool
     @Binding var expandedItemID: String?
-    let onOpenAlerts: () -> Void
     let onOpenQR: () -> Void
     let onSelectTab: (MewtTab) -> Void
     @Environment(\.mewtTheme) private var theme
@@ -74,7 +71,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
         case .stopped: return ("Backup stopped", "stop.fill", amber)
         case .transferring: return ("Backing up photos", "arrow.up", blue)
         case .attention: return ("Backup needs attention", "exclamationmark", Color(hex: 0xFFA999))
-        case .matched: return ("Library items matched", "link", blue)
+        case .matched: return ("Library items on server", "link", blue)
         case .complete: return ("All backed up", "checkmark", Color(hex: 0x87EFC9))
         }
     }
@@ -100,14 +97,13 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
         case .matched, .pending: break
         }
         if let matched = status.matchedCount, let total = status.libraryTotal {
-            return "\(matched.formatted()) of \(total.formatted()) matched on \(server)"
+            return "\(matched.formatted()) of \(total.formatted()) items on \(server)"
         }
         return "Continue backing up to \(server)"
     }
 
     var body: some View {
         VStack(spacing: 12) {
-            header
             if let warning = dataSource.stopWarning {
                 AlertBannerCard(title: "Backup notice", detail: warning, isError: true)
             }
@@ -115,7 +111,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                 Text(dataSource.photoAccessMessage).foregroundStyle(theme.warn)
             }
             VStack(spacing: 5) {
-                BorealFolder(symbol: headline.symbol, tint: headline.tint, recentIDs: dataSource.history.recentIDs)
+                BorealFolder(symbol: headline.symbol, tint: headline.tint, recent: dataSource.history.recent)
                     .saturation(status.server == .offline ? 0.3 : 1)
                     .padding(.bottom, 9)
                 Text(headline.title)
@@ -153,6 +149,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
         .foregroundStyle(theme.textPrimary)
         .sheet(isPresented: $showingDetails) {
             details
+                .privacyCover(appearance)
                 .environment(\.mewtTheme, theme)
                 .preferredColorScheme(appearance.colorScheme)
                 .presentationDetents([.medium, .large])
@@ -163,62 +160,6 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
         } message: {
             Text("\(dataSource.editsNoticeText) Nothing is deleted from your iPhone. Hidden items may be excluded. Originals stored only in iCloud may be unavailable.")
         }
-    }
-
-    private var header: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 6))
-        return layout {
-            HStack(spacing: 6) {
-                Canvas { context, _ in
-                    func facet(_ points: [CGPoint], _ color: Color) {
-                        var path = Path()
-                        path.addLines(points)
-                        path.closeSubpath()
-                        context.fill(path, with: .color(color))
-                    }
-                    facet([.init(x: 0, y: 5), .init(x: 0, y: 25), .init(x: 7, y: 20),
-                           .init(x: 7, y: 11), .init(x: 14, y: 18), .init(x: 21, y: 11),
-                           .init(x: 21, y: 20), .init(x: 28, y: 25), .init(x: 28, y: 5)], theme.textPrimary)
-                    facet([.init(x: 0, y: 5), .init(x: 6, y: 1), .init(x: 14, y: 8),
-                           .init(x: 14, y: 18)], Color(hex: 0x558FE4))
-                    facet([.init(x: 14, y: 8), .init(x: 22, y: 1), .init(x: 28, y: 5),
-                           .init(x: 14, y: 18)], Color(hex: 0x30D5A0))
-                }
-                .frame(width: 28, height: 26).accessibilityHidden(true)
-                Text("Mewt Photos").font(.headline.bold()).tracking(-0.6).layoutPriority(1)
-            }
-            .layoutPriority(1)
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-                Button { onSelectTab(.server) } label: {
-                    HStack(spacing: 5) {
-                        Circle().fill(status.server == .online ? theme.okDot : theme.warnDot).frame(width: 8, height: 8)
-                        Text(status.server == .online ? dataSource.serverName : status.server.label)
-                            .font(.subheadline.weight(.medium)).lineLimit(1)
-                    }
-                    .foregroundStyle(status.server == .online ? theme.ok : theme.textSecondary)
-                    .padding(.horizontal, 10).frame(minHeight: 38)
-                    .background(status.server == .online ? theme.okSoft : theme.surface, in: Capsule())
-                    .frame(minHeight: 44)
-                }
-                .accessibilityLabel("\(dataSource.serverName), \(status.server.label). Open Server")
-                Button(action: toggleAppearance) {
-                    Image(systemName: appearance == .boreal ? "moon" : "sun.max")
-                        .frame(width: 44, height: 44).background(theme.surface, in: Circle())
-                }
-                .accessibilityLabel(appearance == .boreal ? "Use Boreal Night" : "Use Boreal Day")
-                Button(action: onOpenAlerts) {
-                    Image(systemName: "bell").frame(width: 44, height: 44).background(theme.surface, in: Circle())
-                        .overlay(alignment: .topTrailing) {
-                            if hasUnreadAlerts && !dataSource.alerts.isEmpty {
-                                Circle().fill(theme.errDot).frame(width: 8, height: 8).padding(5)
-                            }
-                        }
-                }
-                .accessibilityLabel("Alerts, \(dataSource.alerts.count)")
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     private var controls: some View {
@@ -391,7 +332,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                             Text("\(totals.alreadyOnPC) already on server · \(totals.verified) verified · \(totals.failed) failed · \(totals.unavailable) unavailable · \(totals.pending) pending")
                                 .font(.footnote).monospacedDigit()
                         } else if let matched = event.matched, let count = event.libraryCount {
-                            Text("\(matched) of \(count) identifiers matched").font(.footnote)
+                            Text("\(matched) of \(count) items on server").font(.footnote)
                         }
                     }
                 }
@@ -406,16 +347,16 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
                 timeline
                 if let total = status.libraryTotal, let matched = status.matchedCount {
                     Section("Current library") {
-                        LabeledContent("Matched", value: "\(matched.formatted()) of \(total.formatted())")
+                        LabeledContent("On server", value: "\(matched.formatted()) of \(total.formatted())")
                         if total > 0 {
                             SegmentedCoverageBar(backedUpCount: matched, totalCount: total,
                                                  pendingCount: total - matched, failedCount: 0,
                                                  known: true, isBackingUp: false, pulseActive: false)
                                 .accessibilityHidden(true)
-                            LabeledContent("Unmatched", value: (total - matched).formatted())
+                            LabeledContent("Not on server", value: (total - matched).formatted())
                         }
                         if status.state != .complete {
-                            Text("An identifier match alone doesn’t confirm every part of a Live Photo or RAW pair.")
+                            Text("Finding an item on the server doesn’t confirm every part of a Live Photo or RAW pair.")
                                 .font(.footnote)
                         }
                         LabeledContent("Visible hidden items", value: dataSource.hiddenCount.formatted())
@@ -449,7 +390,7 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
             }
             .navigationTitle("Backup history")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { showingDetails = false } }
+            .toolbar { Button("Done") { showingDetails = false }.buttonStyle(.plain).foregroundStyle(theme.accentColor) }
         }
     }
 }

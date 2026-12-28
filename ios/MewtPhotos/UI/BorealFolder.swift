@@ -1,55 +1,82 @@
 import SwiftUI
+import MewtPhotosCore
 
 struct BorealFolder: View {
     let symbol: String
     let tint: Color
-    let recentIDs: [String]
+    /// Newest first. The dates tell a confirmation made while this is on screen from one loaded from history.
+    let recent: [BackupHistory.Confirmation]
+    /// Matches the folder size in the Boreal mockup.
+    private let scale: CGFloat = 1.3
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var openedAt = Date()
+    @State private var queue: [Flight] = []
+    @State private var flights = 0
+    @State private var onScreen = true
 
-    private func printView(_ index: Int, style: Int) -> some View {
-        AssetThumbnail(assetID: recentIDs.indices.contains(index) ? recentIDs[index] : nil) {
-            ScenicPrint(style: style)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .padding(5)
-        .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .shadow(color: Color(hex: 0x163151, alpha: 0.22), radius: 6, x: 0, y: 4)
+    private struct Flight: Identifiable {
+        let id: Int
+        let assetID: String
     }
 
-    public var body: some View {
+    private func printView(_ index: Int, style: Int) -> some View {
+        printView(assetID: recent.indices.contains(index) ? recent[index].assetID : nil, style: style)
+    }
+
+    private func printView(assetID: String?, style: Int) -> some View {
+        AssetThumbnail(assetID: assetID) {
+            ScenicPrint(style: style)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8 * scale, style: .continuous))
+        .padding(5 * scale)
+        .background(.white, in: RoundedRectangle(cornerRadius: 10 * scale, style: .continuous))
+        .shadow(color: Color(hex: 0x163151, alpha: 0.22), radius: 6 * scale, x: 0, y: 4 * scale)
+    }
+
+    var body: some View {
         ZStack {
             Ellipse()
                 .fill(Color(hex: 0x315B83, alpha: 0.18))
-                .frame(width: 166, height: 18)
-                .blur(radius: 8)
-                .offset(y: 69)
+                .frame(width: 166 * scale, height: 18 * scale)
+                .blur(radius: 8 * scale)
+                .offset(y: 69 * scale)
 
-            RoundedRectangle(cornerRadius: 19, style: .continuous)
+            RoundedRectangle(cornerRadius: 19 * scale, style: .continuous)
                 .fill(LinearGradient(colors: [Color(hex: 0x94BFEB), Color(hex: 0x4C8ED1)], startPoint: .top, endPoint: .bottom))
-                .frame(width: 174, height: 98)
+                .frame(width: 174 * scale, height: 98 * scale)
                 .overlay(alignment: .top) {
-                    RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    RoundedRectangle(cornerRadius: 19 * scale, style: .continuous)
                         .stroke(Color.white.opacity(0.45), lineWidth: 1)
-                        .frame(width: 174, height: 98)
+                        .frame(width: 174 * scale, height: 98 * scale)
                 }
-                .offset(y: 28)
+                .offset(y: 28 * scale)
 
             ZStack {
                 printView(1, style: 0)
-                    .frame(width: 102, height: 102)
+                    .frame(width: 102 * scale, height: 102 * scale)
                     .rotationEffect(.degrees(-15))
-                    .offset(x: -44, y: 4)
+                    .offset(x: -44 * scale, y: 4 * scale)
                 printView(0, style: 1)
-                    .frame(width: 114, height: 114)
+                    .frame(width: 114 * scale, height: 114 * scale)
                     .rotationEffect(.degrees(3))
-                    .offset(y: -16)
+                    .offset(y: -16 * scale)
                     .zIndex(1)
                 printView(2, style: 2)
-                    .frame(width: 102, height: 102)
+                    .frame(width: 102 * scale, height: 102 * scale)
                     .rotationEffect(.degrees(15))
-                    .offset(x: 44, y: 4)
+                    .offset(x: 44 * scale, y: 4 * scale)
             }
 
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
+            // Between the prints and the front glass, so a new photo slides in behind the glass.
+            if let flight = queue.first {
+                printView(assetID: flight.assetID, style: 1)
+                    .frame(width: 102 * scale, height: 102 * scale)
+                    .modifier(PrintFlight(side: flight.id.isMultiple(of: 2) ? -1 : 1, scale: scale))
+                    .id(flight.id)
+            }
+
+            RoundedRectangle(cornerRadius: 17 * scale, style: .continuous)
                 .fill(
                     LinearGradient(
                         stops: [
@@ -61,29 +88,111 @@ struct BorealFolder: View {
                         endPoint: .bottomTrailing
                     )
                 )
-                .frame(width: 188, height: 75)
+                .frame(width: 188 * scale, height: 75 * scale)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    RoundedRectangle(cornerRadius: 17 * scale, style: .continuous)
                         .stroke(Color.white.opacity(0.82), lineWidth: 1)
                         .overlay(alignment: .top) {
-                            Capsule().fill(Color.white.opacity(0.65)).frame(width: 88, height: 2).padding(.top, 1)
+                            Capsule().fill(Color.white.opacity(0.65)).frame(width: 88 * scale, height: 2 * scale).padding(.top, 1)
                         }
                 }
-                .shadow(color: Color(hex: 0x315B83, alpha: 0.18), radius: 7, x: 0, y: 5)
-                .offset(y: 39)
+                .shadow(color: Color(hex: 0x315B83, alpha: 0.18), radius: 7 * scale, x: 0, y: 5 * scale)
+                .offset(y: 39 * scale)
 
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 17 * scale, weight: .bold))
                 .foregroundStyle(Color(hex: 0x123D35))
-                .frame(width: 40, height: 40)
+                .frame(width: 40 * scale, height: 40 * scale)
                 .background(LinearGradient(colors: [Color(hex: 0xE1FFF6), tint], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
-                .shadow(color: tint.opacity(0.28), radius: 8, x: 0, y: 3)
-                .offset(y: 39)
+                .shadow(color: tint.opacity(0.28), radius: 8 * scale, x: 0, y: 3 * scale)
+                .offset(y: 39 * scale)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 160)
+        .frame(height: 160 * scale)
         .accessibilityHidden(true)
+        .onAppear { openedAt = Date() }
+        .onDisappear { queue.removeAll() }
+        .onScrollVisibilityChange(threshold: 0.1) { visible in
+            onScreen = visible
+            if !visible { queue.removeAll() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { queue.removeAll() }
+        }
+        .onChange(of: recent) { old, new in enqueue(new, after: old) }
+        // One print at a time. The task is cancelled with the view, so nothing runs off screen.
+        .task(id: queue.first?.id) {
+            guard !queue.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(PrintFlight.duration))
+            guard !Task.isCancelled, !queue.isEmpty else { return }
+            queue.removeFirst()
+        }
+    }
+
+    private func enqueue(_ new: [BackupHistory.Confirmation], after old: [BackupHistory.Confirmation]) {
+        guard !reduceMotion, scenePhase == .active, onScreen else { return }
+        let fresh = new.filter { $0.date > openedAt && !old.contains($0) }
+        for confirmation in fresh.reversed() {
+            flights += 1
+            queue.append(Flight(id: flights, assetID: confirmation.assetID))
+        }
+        // Several arriving together: finish the one in the air, then show only the two newest.
+        if queue.count > 3 { queue.removeSubrange(1..<(queue.count - 2)) }
+    }
+}
+
+/// The mock-up's path: in from one side, tilted, then down into the pocket.
+private struct PrintFlight: ViewModifier {
+    static let duration: Double = 1.1
+    let side: CGFloat
+    let scale: CGFloat
+    @State private var progress: Double = 0
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(PrintPath(progress: progress, side: side, scale: scale))
+            .onAppear {
+                withAnimation(.linear(duration: Self.duration)) { progress = 1 }
+            }
+    }
+}
+
+private struct PrintPath: ViewModifier, Animatable {
+    var progress: Double
+    let side: CGFloat
+    let scale: CGFloat
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    /// Time, opacity, x, y, tilt and size at each step.
+    private static let frames: [[Double]] = [
+        [0, 0, 54, -11, 19, 0.70],
+        [0.14, 1, 33, -7, 13, 0.89],
+        [0.39, 1, 3, 4, 4, 1],
+        [0.95, 1, 0, 38, 0, 0.66],
+        [1, 0, 0, 42, 0, 0.62]
+    ]
+
+    private func value(_ column: Int) -> Double {
+        let frames = Self.frames
+        let next = frames.firstIndex { $0[0] >= progress } ?? frames.count - 1
+        guard next > 0 else { return frames[0][column] }
+        let from = frames[next - 1]
+        let to = frames[next]
+        let part = min(1, (progress - from[0]) / (to[0] - from[0]))
+        return from[column] + (to[column] - from[column]) * part
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(CGFloat(value(5)))
+            .rotationEffect(.degrees(value(4) * Double(side)))
+            .offset(x: CGFloat(value(2)) * side * scale, y: CGFloat(value(3)) * scale)
+            .opacity(value(1))
     }
 }
 

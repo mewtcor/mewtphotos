@@ -457,7 +457,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
                     runInScope: runInScope
                 )
                 // Only qualify a positive result. A failed, skipped or pending item keeps its own reason.
-                if backup.unresolvedParts.contains(item.assetId), status == .matched || status == .verified {
+                if backup.unresolvedParts.contains(item.assetId), status == .onServer {
                     (status, destination, sha) = (.unconfirmed, "On the server, but not every part could be confirmed",
                                                   "Parts unconfirmed")
                 }
@@ -483,7 +483,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
                     shaSummary: sha
                 )
             }
-            // Show failed / pending / unavailable items ahead of already-verified ones for quick triage.
+            // Show failed / pending / unavailable items ahead of those on the server, newest first within each status.
             return mapped.sorted { lhs, rhs in
                 Self.sortRank(lhs.status) < Self.sortRank(rhs.status)
             }
@@ -590,8 +590,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         case .unavailable: return 2
         case .unconfirmed: return 3
         case .unknown: return 4
-        case .matched: return 5
-        case .verified: return 6
+        case .onServer: return 5
         }
     }
 
@@ -612,9 +611,9 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         }
         if hasCoverage && !isMissing {
             if runInScope, outcome == .verified {
-                return (.verified, "Verified in the last run on this server", "Identifier still matched")
+                return (.onServer, "Sent and verified in the last run", "Still on server")
             }
-            return (.matched, "Library identifier matched on server", "Original parts unchecked")
+            return (.onServer, "Found on the server by its library ID", "Already on server")
         }
         if hasCoverage && isMissing {
             return (.pending, "Not currently found on server", "Pending")

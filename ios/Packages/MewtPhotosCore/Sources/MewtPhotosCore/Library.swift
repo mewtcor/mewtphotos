@@ -98,3 +98,23 @@ extension ServerClient {
             "GET", "api/v1/assets/held", headers: ["Authorization": "Bearer \(key.revealForAuthorization())"])).assetIds)
     }
 }
+
+/// What the server can do with the parts of one photo.
+public struct PairSupport: Equatable, Sendable {
+    public let checksPairs: Bool
+    public let sameNamePairs: Bool
+
+    public init(_ status: ServerStatus) {
+        checksPairs = status.pairAssetCheck == true
+        sameNamePairs = status.sameNamePairs == true
+    }
+}
+
+extension ServerClient {
+    /// Must be settled before a comparison: an unread status is not the same as an older server. Asks only when
+    /// the caller holds no status for this pairing yet.
+    public func pairSupport(known: ServerStatus?, key: DeviceKey) async throws -> PairSupport {
+        if let known { return PairSupport(known) }
+        return PairSupport(try await status(key: key))
+    }
+}

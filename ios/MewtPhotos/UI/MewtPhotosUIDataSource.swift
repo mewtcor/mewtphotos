@@ -8,8 +8,9 @@ import MewtPhotosCore
 
 public enum MewtItemStatus: String {
     case pending
-    case matched, unknown
-    case verified
+    /// On the server, whether the last run sent it or an earlier one did.
+    case onServer
+    case unknown
     case failed
     case unavailable
     /// On the server, but this version cannot confirm every part of it.
@@ -18,9 +19,8 @@ public enum MewtItemStatus: String {
     public var label: String {
         switch self {
         case .pending: return "Pending"
-        case .matched: return "Matched"
+        case .onServer: return "On server"
         case .unknown: return "Unchecked"
-        case .verified: return "Verified"
         case .failed: return "Failed"
         case .unavailable: return "Unavailable"
         case .unconfirmed: return "Check parts"
@@ -218,7 +218,7 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
             fileExtension: "MOV",
             sizeText: "Video",
             dateText: "Today, 12:35",
-            status: .verified,
+            status: .onServer,
             resourceParts: ["IMG_8115.MOV · video · 142.8 MB"],
             destinationSummary: "Verified on server",
             shaSummary: "Confirmed"
@@ -229,7 +229,7 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
             fileExtension: "HEIC",
             sizeText: "Live Photo",
             dateText: "Nov 24, 18:14",
-            status: .verified,
+            status: .onServer,
             resourceParts: [
                 "IMG_8112.HEIC · photo · 4.6 MB",
                 "IMG_8112.MOV · pairedVideo · 3.1 MB"
@@ -243,14 +243,14 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
             fileExtension: "DNG",
             sizeText: "Photo",
             dateText: "Oct 28, 16:22",
-            status: .verified,
+            status: .onServer,
             resourceParts: ["IMG_8281.DNG · photo · 41.0 MB"],
             destinationSummary: "Verified on server",
             shaSummary: "Confirmed"
         )
     ]
 
-    public var recentItems: [MewtMediaItem] { Array(mediaItems.filter { $0.status == .verified }.prefix(3)) }
+    public var recentItems: [MewtMediaItem] { Array(mediaItems.filter { $0.status == .onServer }.prefix(3)) }
 
     @Published public var alerts: [MewtAlertItem] = []
 

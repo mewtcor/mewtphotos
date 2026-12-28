@@ -41,6 +41,35 @@ struct BackupHistoryTests {
         #expect(try store.load(for: pairing("5")) == history)
     }
 
+    @Test func feedbackFollowsOnlyLiveManualChanges() {
+        let id = UUID()
+        let now = Date()
+        func event(_ outcome: BackupHistory.Outcome, at date: Date? = nil, automatic: Bool = false) -> BackupHistory.Event {
+            .init(outcome, at: date ?? now, id: id, automatic: automatic)
+        }
+        func feedback(_ old: [BackupHistory.Event], _ new: [BackupHistory.Event]) -> BackupHistory.Feedback? {
+            BackupHistory.feedback(from: old, to: new, now: now)
+        }
+        let started = event(.started)
+        #expect(feedback([], [started]) == .started)
+        #expect(feedback([started], [event(.stopped)]) == .stopped)
+        #expect(feedback([started], [event(.complete)]) == .completed)
+        // A recount in between must not hide the end of the run.
+        #expect(feedback([.init(.checked, at: now), started], [event(.complete)]) == .completed)
+
+        #expect(feedback([started], [started]) == nil)
+        #expect(feedback([started], [event(.attention)]) == nil)
+        #expect(feedback([], [event(.checked)]) == nil)
+        // Saved history loading at launch or after a server switch.
+        #expect(feedback([], [event(.complete)]) == nil)
+        #expect(feedback([], [event(.stopped)]) == nil)
+        #expect(feedback([], [event(.started, at: now.addingTimeInterval(-60))]) == nil)
+        // Overnight runs stay silent.
+        let automatic = event(.started, automatic: true)
+        #expect(feedback([], [automatic]) == nil)
+        #expect(feedback([automatic], [event(.complete, automatic: true)]) == nil)
+    }
+
     @Test func onlyConfirmedCompletionAdvancesLastSuccess() {
         var history = BackupHistory()
         let id = UUID()

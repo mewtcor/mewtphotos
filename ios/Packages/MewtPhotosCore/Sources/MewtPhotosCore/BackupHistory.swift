@@ -68,6 +68,27 @@ public struct BackupHistory: Codable, Equatable, Sendable {
         if event.automatic { lastAutomatic = event }
     }
 
+    public enum Feedback: Equatable, Sendable {
+        case started, stopped, completed
+    }
+
+    /// The feedback owed for a change in `events`. Loading saved history, switching server and automatic runs give none.
+    public static func feedback(from old: [Event], to new: [Event], now: Date = Date()) -> Feedback? {
+        guard let event = new.first, event != old.first, !event.automatic else { return nil }
+        let before = old.first { $0.id == event.id }?.outcome
+        switch event.outcome {
+        case .started:
+            // A start saved by an earlier launch also arrives as new, but its date is old.
+            return before == nil && abs(now.timeIntervalSince(event.date)) < 5 ? .started : nil
+        case .stopped:
+            return before == .started ? .stopped : nil
+        case .complete:
+            return before == .started ? .completed : nil
+        default:
+            return nil
+        }
+    }
+
     /// Called only after all parts of a sent item have returned verified or duplicate.
     public mutating func confirmed(_ assetID: String, at date: Date = Date()) {
         recent.removeAll { $0.assetID == assetID }

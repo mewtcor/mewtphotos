@@ -63,6 +63,30 @@ public struct PreparedPart: Sendable {
 
 /// The rule for a photo with several parts: backed up only when every part is verified or already on the PC.
 public enum PhotoParts {
+    /// Extensions the server accepts for photos and videos (`ALLOWED_EXTENSIONS` in server/security.ts).
+    private static let acceptedExtensions: Set<String> = [
+        "jpg", "jpeg", "jpe", "heic", "heif", "hif", "avif", "png", "gif", "webp", "bmp", "tif", "tiff",
+        "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2",
+        "mov", "mp4", "m4v", "3gp", "3g2", "avi", "mkv", "webm", "mts", "m2ts",
+    ]
+
+    /// The name to send a second original under. Two originals with the same filename are told apart by the
+    /// extension for the second one's real type, or, when that is no different, by a number. Only a server with
+    /// `sameNamePairs` can store a numbered one (`canNumber`); an older one would refuse the main file.
+    /// Returns nil when the second original cannot be sent: it then stays flagged.
+    public static func companionName(_ companion: String, main: String, typeExtension: String?,
+                                     canNumber: Bool) -> String? {
+        guard companion.lowercased() == main.lowercased() else { return companion }
+        let name = companion as NSString
+        let own = name.pathExtension
+        if let type = typeExtension?.lowercased() {
+            guard acceptedExtensions.contains(type) else { return nil }
+            if type != own.lowercased() { return "\(name.deletingPathExtension).\(type)" }
+        }
+        guard canNumber, acceptedExtensions.contains(own.lowercased()) else { return nil }
+        return "\(name.deletingPathExtension) (2).\(own)"
+    }
+
     public static func combine(_ results: [SendResult]) -> SendResult {
         results.allSatisfy { $0 == .alreadyOnPC } ? .alreadyOnPC : .verified
     }

@@ -8,9 +8,9 @@ public struct BackupPresentation: Sendable {
         /// A primary identifier match alone cannot prove that all required originals are present.
         case identifiersOnly, missingCompanion, confirmed
 
-        public static func supports(kind: ItemKind, companions: Int, hasPairedVideo: Bool, sameFilename: Bool) -> Bool {
+        public static func supports(kind: ItemKind, companions: Int, hasPairedVideo: Bool, canNameCompanion: Bool) -> Bool {
             if companions == 0 { return kind != .livePhoto }
-            guard companions == 1, !sameFilename else { return false }
+            guard companions == 1, canNameCompanion else { return false }
             // With Live turned off, Photos reports a plain photo but keeps its paired video. Both parts are sent and checked.
             return kind == .livePhoto ? hasPairedVideo : kind == .photo
         }

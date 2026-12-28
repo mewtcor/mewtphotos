@@ -224,18 +224,18 @@ struct BackupPresentationTests {
 
     @Test func oneStoredCompanionCannotProveAnUnsupportedPairIsComplete() {
         let supports = BackupPresentation.Parts.supports
-        #expect(supports(.photo, 0, false, false))
-        #expect(supports(.photo, 1, false, false))
-        #expect(supports(.livePhoto, 1, true, false))
-        #expect(supports(.photo, 1, true, false), "A Live Photo with Live turned off keeps its video")
-        #expect(!supports(.photo, 2, true, false))
-        #expect(!supports(.photo, 1, true, true))
-        #expect(!supports(.video, 1, true, false))
-        #expect(!supports(.livePhoto, 0, false, false))
-        #expect(!supports(.livePhoto, 1, false, false))
-        #expect(!supports(.livePhoto, 2, true, false))
-        #expect(!supports(.photo, 2, false, false))
-        #expect(!supports(.photo, 1, false, true))
+        #expect(supports(.photo, 0, false, true))
+        #expect(supports(.photo, 1, false, true))
+        #expect(supports(.livePhoto, 1, true, true))
+        #expect(supports(.photo, 1, true, true), "A Live Photo with Live turned off keeps its video")
+        #expect(!supports(.photo, 2, true, true))
+        #expect(!supports(.photo, 1, true, false))
+        #expect(!supports(.video, 1, true, true))
+        #expect(!supports(.livePhoto, 0, false, true))
+        #expect(!supports(.livePhoto, 1, false, true))
+        #expect(!supports(.livePhoto, 2, true, true))
+        #expect(!supports(.photo, 2, false, true))
+        #expect(!supports(.photo, 1, false, false))
     }
 
     @Test func aRecountCanConfirmPartsOnlyWhenTheServerCheckedPairs() {

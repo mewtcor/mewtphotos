@@ -33,6 +33,8 @@ public struct ServerStatus: Codable, Equatable, Sendable {
     public let lastVerifyAt: Int64?
     public let oneShotMetadata: Bool?
     public let pairAssetCheck: Bool?
+    /// The server can store two originals of one type, under two names.
+    public let sameNamePairs: Bool?
 
     public init(
         deviceName: String,
@@ -46,7 +48,8 @@ public struct ServerStatus: Codable, Equatable, Sendable {
         verifyRunning: Bool? = nil,
         lastVerifyAt: Int64? = nil,
         oneShotMetadata: Bool? = nil,
-        pairAssetCheck: Bool? = nil
+        pairAssetCheck: Bool? = nil,
+        sameNamePairs: Bool? = nil
     ) {
         self.deviceName = deviceName
         self.serverName = serverName
@@ -60,6 +63,7 @@ public struct ServerStatus: Codable, Equatable, Sendable {
         self.lastVerifyAt = lastVerifyAt
         self.oneShotMetadata = oneShotMetadata
         self.pairAssetCheck = pairAssetCheck
+        self.sameNamePairs = sameNamePairs
     }
 }
 

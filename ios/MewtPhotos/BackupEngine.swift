@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import Photos
 import CryptoKit
+import UniformTypeIdentifiers
 import MewtPhotosCore
 
 /// Tracks active PhotoKit data export requests so `BackupModel.stop()` can cancel all of them immediately.
@@ -223,24 +224,34 @@ final class BackupModel {
         coverageScope = nil
         coverageParts = .identifiersOnly
 
-        let (items, pairs, unresolved) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
+        let (items, pairs, unsendable, needsNumber) = await Task.detached(priority: .userInitiated) {
+            BackupModel.libraryItems()
+        }.value
         guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
-        unresolvedParts = unresolved
+        // Shown before the server is asked, because an unreachable one can take minutes to time out.
+        unresolvedParts = unsendable.union(needsNumber)
         librarySnapshot = items
         libraryCounts = (items.count, items.filter(\.hidden).count)
 
         guard pairing.pairedInfo != nil else { return .unsettled }
-        guard let connection = await pairing.connection() else {
-            guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
+        // Known before comparing: at a cold launch the model may not hold the server's status yet.
+        let connection = await pairing.connection()
+        var support: PairSupport?
+        if let connection {
+            support = try? await connection.client.pairSupport(known: pairing.serverStatus, key: connection.key)
+        }
+        guard scope == pairing.pairingScope, revision == evidenceRevision else { return .unsettled }
+        guard let connection, let support else {
             coverage = nil
             pcCount = nil
             coverageFailed = true
             return .unsettled
         }
+        let unresolved = support.sameNamePairs ? unsendable : unsendable.union(needsNumber)
+        unresolvedParts = unresolved
         do {
             var held = try await connection.client.heldAssetIds(key: connection.key)
-            let checksPairs = pairing.serverStatus?.pairAssetCheck == true
-            if checksPairs {
+            if support.checksPairs {
                 held = try await connection.client.removingIncompletePairs(from: held, pairs: pairs, key: connection.key)
             }
             let current = await Task.detached(priority: .userInitiated) {
@@ -259,7 +270,7 @@ final class BackupModel {
                 BackupPresentation.Parts.afterBackup($0.record, resumed: $0.resumed, plannedPairs: $0.pairs,
                                                      library: items, currentPairs: pairs)
             }
-            coverageParts = .afterComparison(hasUnresolved: !unresolved.isEmpty, pairsChecked: checksPairs,
+            coverageParts = .afterComparison(hasUnresolved: !unresolved.isEmpty, pairsChecked: support.checksPairs,
                                              completedRun: completedRun)
             coverageScope = scope
             coverageFailed = false
@@ -383,6 +394,9 @@ final class BackupModel {
 
         // Always refresh server status so capability flags (like oneShotMetadata and pairAssetCheck) take effect immediately.
         await pairing.refreshServerStatus()
+        // Unreadable support counts as none: parts are sent again and no numbered name is used.
+        let support = try? await connection.client.pairSupport(known: pairing.serverStatus, key: connection.key)
+        let canNumber = support?.sameNamePairs == true
         func mayPlan() -> Bool {
             refreshPhotoAccess()
             guard scope == pairing.pairingScope, revision == evidenceRevision, photoAccess.canRun, !stopRequested else {
@@ -393,11 +407,14 @@ final class BackupModel {
         }
         guard mayPlan() else { return }
         let useOneShot = pairing.serverStatus?.oneShotMetadata == true
-        let serverChecksPairs = pairing.serverStatus?.pairAssetCheck == true
+        let serverChecksPairs = support?.checksPairs == true
 
-        let (items, paired, unresolved) = await Task.detached(priority: .userInitiated) { BackupModel.libraryItems() }.value
+        let (items, paired, unsendable, needsNumber) = await Task.detached(priority: .userInitiated) {
+            BackupModel.libraryItems()
+        }.value
         guard mayPlan() else { return }
         coverageScope = nil
+        let unresolved = canNumber ? unsendable : unsendable.union(needsNumber)
         unresolvedParts = unresolved
         librarySnapshot = items
         libraryCounts = (items.count, items.filter(\.hidden).count)
@@ -450,7 +467,7 @@ final class BackupModel {
                     }
                 }
                 do {
-                    return try await BackupModel.prepare(entry, work: await self.workFolder())
+                    return try await BackupModel.prepare(entry, work: await self.workFolder(), canNumber: canNumber)
                 } catch {
                     if !(error is CancellationError) {
                         await runLog?.append(.warn, code: "backup_prepare_error", "\(entry.fileName): \(error)")
@@ -661,10 +678,15 @@ final class BackupModel {
     /// are included.
     /// The items, plus the identifiers of photos that have a second original (a RAW's JPEG or HEIC). Those are never
     /// skipped as "already on the PC" from the first part alone, so the second part is always checked and sent.
-    nonisolated static func libraryItems() -> (items: [MewtPhotosCore.LibraryItem], paired: Set<String>, unresolved: Set<String>) {
+    ///
+    /// `unsendable` items have a part that can never be sent or confirmed. `needsNumber` items can only be sent whole
+    /// to a server that accepts numbered names (`PairSupport.sameNamePairs`).
+    nonisolated static func libraryItems() -> (items: [MewtPhotosCore.LibraryItem], paired: Set<String>,
+                                               unsendable: Set<String>, needsNumber: Set<String>) {
         var items: [MewtPhotosCore.LibraryItem] = []
         var paired = Set<String>()
-        var unresolved = Set<String>()
+        var unsendable = Set<String>()
+        var needsNumber = Set<String>()
         for asset in libraryAssets() {
             let resources = PHAssetResource.assetResources(for: asset)
             let name = resources.first { $0.type == .photo || $0.type == .fullSizePhoto }?.originalFilename
@@ -674,20 +696,33 @@ final class BackupModel {
             let companions = resources.filter { $0.type == .alternatePhoto || $0.type == .pairedVideo }
             if !companions.isEmpty { paired.insert(asset.localIdentifier) }
             // The server's pair check can establish only one companion per asset.
-            if !BackupPresentation.Parts.supports(kind: kind, companions: companions.count,
+            func supported(canNumber: Bool) -> Bool {
+                BackupPresentation.Parts.supports(kind: kind, companions: companions.count,
                                                   hasPairedVideo: companions.first?.type == .pairedVideo,
-                                                  sameFilename: companions.first?.originalFilename == name) {
-                unresolved.insert(asset.localIdentifier)
+                                                  canNameCompanion: companions.first.map { companionName($0, main: name, canNumber: canNumber) != nil } ?? true)
+            }
+            if !supported(canNumber: true) {
+                unsendable.insert(asset.localIdentifier)
+            } else if !supported(canNumber: false) {
+                needsNumber.insert(asset.localIdentifier)
             }
             items.append(MewtPhotosCore.LibraryItem(assetId: asset.localIdentifier, fileName: name, kind: kind,
                                      onPhone: true, hidden: asset.isHidden, date: asset.creationDate))
         }
-        return (items, paired, unresolved)
+        return (items, paired, unsendable, needsNumber)
+    }
+
+    /// The name a second original is sent under, or nil when it cannot be told apart from the main one.
+    private nonisolated static func companionName(_ resource: PHAssetResource, main: String,
+                                                  canNumber: Bool) -> String? {
+        PhotoParts.companionName(resource.originalFilename, main: main,
+                                 typeExtension: UTType(resource.uniformTypeIdentifier)?.preferredFilenameExtension,
+                                 canNumber: canNumber)
     }
 
     /// Exports one original to the work folder. Checks the phone's free space first; an original that cannot be
     /// read without iCloud is reported as not supported, never as backed up.
-    nonisolated static func prepare(_ entry: RunEntry, work: URL) async throws -> PreparedItem {
+    nonisolated static func prepare(_ entry: RunEntry, work: URL, canNumber: Bool) async throws -> PreparedItem {
         // Without these options Photos leaves out burst frames other than the key photo, and hidden photos, so the
         // item looks deleted. The same options as the library list keep the two in step.
         let fetchOptions = PHFetchOptions()
@@ -704,8 +739,10 @@ final class BackupModel {
         }
         // The other original of the same photo: a RAW's JPEG or HEIC (alternatePhoto), or a Live Photo's video
         // (pairedVideo). Only one is supported; a photo with both is not complete, so it is not sent.
+        // One that shares the main filename and cannot be renamed is left out here and flagged by `libraryItems`.
         let candidates = resources.filter {
-            ($0.type == .alternatePhoto || $0.type == .pairedVideo) && $0.originalFilename != resource.originalFilename
+            ($0.type == .alternatePhoto || $0.type == .pairedVideo)
+                && companionName($0, main: resource.originalFilename, canNumber: canNumber) != nil
         }
         guard candidates.count <= 1 else { throw ItemError.unavailable(BackupPlanner.unsupportedReason) }
         let companionResource = candidates.first
@@ -718,7 +755,10 @@ final class BackupModel {
         var companions: [PreparedPart] = []
         if let companionResource {
             do {
-                companions.append(try await export(companionResource, work: work))
+                let part = try await export(companionResource, work: work)
+                let name = companionName(companionResource, main: resource.originalFilename,
+                                         canNumber: canNumber) ?? part.fileName
+                companions.append(PreparedPart(fileName: name, fileURL: part.fileURL, bytes: part.bytes, sha256: part.sha256))
             } catch {
                 // Without the companion the photo is not complete, so the main copy is not kept either.
                 try? FileManager.default.removeItem(at: main.fileURL)
