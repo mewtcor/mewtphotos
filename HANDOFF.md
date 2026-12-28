@@ -32,6 +32,19 @@
 - **Backup screen.** Button Shapes no longer draws grey blobs, the speed graph stays hidden without a real speed, the list fades out behind the dock, and the end of a run says “Finishing…”.
 - **Tests.** The pair-check tests now assert the `paired` flag. Removing the flag makes them fail.
 
+## Waiting for the next iOS build
+
+Committed after build 46 and not built yet. On 2026-12-28 the user approved the commit and push but chose to hold the build and include these in the next one. Starting it needs the user's go-ahead.
+
+- The backup bar and percentage cover the whole backup, using the same count as "X of N originals sent". "This file N%" shows beside the speed.
+- A labelled Stop button replaces the unlabelled square.
+- Forget server asks first, and is off while a backup runs.
+- Automatic backup says "On" instead of "Armed".
+- The bell's red dot shows only for unread alerts, and that is remembered between launches (`SeenAlerts`).
+- Library and Server text follows the iPhone's text size. `AdaptiveRow` stacks rows at accessibility sizes.
+
+All 167 Swift tests passed, including the contract tests. A later fix to the "Backup stopped" alert key was only parsed. The app screens have not been compiled with Apple's SDK. No server change is needed.
+
 ## What changed after build 45 (for build 46)
 
 - **Library.** [LibraryGrid](ios/MewtPhotos/UI/LibraryGrid.swift) adds a photo grid with a Grid/List switch. Tapping a photo opens its details.
