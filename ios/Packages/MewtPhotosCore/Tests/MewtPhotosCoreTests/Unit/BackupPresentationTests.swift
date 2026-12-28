@@ -265,6 +265,21 @@ struct BackupPresentationTests {
                 == "1 of 1 originals sent · Finishing…")
     }
 
+    @Test func runPercentMatchesTheSentCount() {
+        func percent(_ verified: Int, _ failed: Int = 0, of toSend: Int) -> Int? {
+            RunTotals(considered: toSend + 5, alreadyOnPC: 5, verified: verified, failed: failed,
+                      unavailable: 0, pending: toSend - verified - failed).progressPercent
+        }
+        #expect(percent(0, of: 40) == 0)
+        #expect(percent(12, of: 40) == 30)
+        #expect(percent(29, of: 100) == 29)
+        // One original short never reads as done, and a failed one is not counted as sent.
+        #expect(percent(999, of: 1000) == 99)
+        #expect(percent(38, 2, of: 40) == 95)
+        #expect(percent(40, of: 40) == 100)
+        #expect(percent(0, of: 0) == nil)
+    }
+
     @Test func onlyANewRunWithUnchangedOriginalsCanConfirmParts() {
         let live = LibraryItem(assetId: "live", fileName: "live.heic", kind: .livePhoto,
                                onPhone: true, hidden: false, date: nil)

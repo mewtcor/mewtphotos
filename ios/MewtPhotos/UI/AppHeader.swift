@@ -76,7 +76,7 @@ struct AppHeader: View {
                             }
                         }
                 }
-                .accessibilityLabel("Alerts, \(alertCount)")
+                .accessibilityLabel("Alerts, \(alertCount)\(showsUnread ? ", new" : "")")
             }
         }
         .buttonStyle(.plain)

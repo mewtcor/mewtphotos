@@ -483,6 +483,23 @@ public struct GlassCard<Content: View>: View {
 
 // MARK: - Quick Action Pill
 
+/// A row that stacks its contents at the accessibility text sizes, so labels are not squeezed.
+struct AdaptiveRow<Content: View>: View {
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat? = nil
+    @ViewBuilder let content: () -> Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: spacing, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: alignment, spacing: spacing, content: content)
+        }
+    }
+}
+
 public struct QuickActionPill: View {
     let title: String
     let systemImage: String
@@ -520,11 +537,10 @@ public struct QuickActionPill: View {
             ZStack(alignment: .topTrailing) {
                 VStack(spacing: 6) {
                     Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.callout.weight(.semibold))
                     Text(title)
-                        .font(.system(size: 11, weight: isPrimary ? .bold : .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .font(.footnote.weight(isPrimary ? .bold : .medium))
+                        .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .padding(.vertical, 8)

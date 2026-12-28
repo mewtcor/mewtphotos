@@ -163,20 +163,33 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
+        // At the largest text sizes the bar needs its own line beside a readable Stop button.
+        let stacked = status.state == .transferring && typeSize.isAccessibilitySize
+        let row = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(spacing: 8) {
+            row {
                 if status.state == .transferring {
-                    if dataSource.activeFileName.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Preparing originals")
+                    if let percent = dataSource.runProgressPercent {
+                        HStack(spacing: 10) {
+                            ProgressView(value: Double(percent), total: 100).tint(theme.ctaFill)
+                            Text("\(percent)%").font(.headline.monospacedDigit()).fixedSize()
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Backup progress")
+                        .accessibilityValue("\(percent) percent")
                     } else {
-                        ProgressView(value: dataSource.activeFileProgress)
-                            .tint(theme.ctaFill).accessibilityLabel("Current file progress")
-                        Text(dataSource.activeFileProgress, format: .percent.precision(.fractionLength(0)))
-                            .font(.headline.monospacedDigit())
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 52).accessibilityLabel("Preparing originals")
                     }
                     Button(action: dataSource.stopBackup) {
-                        Image(systemName: "stop.fill").foregroundStyle(theme.err)
-                            .frame(width: 52, height: 52).background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        HStack(spacing: 7) {
+                            Image(systemName: "stop.fill").foregroundStyle(theme.err)
+                            Text("Stop").foregroundStyle(theme.textPrimary)
+                        }
+                        .font(.headline).fixedSize()
+                        .padding(.horizontal, 16).frame(minHeight: 52)
+                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.borderStrong))
                     }
                     .buttonStyle(ScalePressButtonStyle())
                     .accessibilityLabel("Stop backup")
@@ -216,7 +229,8 @@ struct BackupTab<DataSource: MewtPhotosUIDataSource>: View {
             if status.state == .transferring {
                 if let progress = dataSource.activeItemProgressText { Text(progress).font(.headline).monospacedDigit() }
                 if !dataSource.activeFileName.isEmpty {
-                    Text(String(format: "%.1f MB/s", dataSource.transferSpeedMBps)).monospacedDigit()
+                    Text("This file \(Int(dataSource.activeFileProgress * 100))% · \(String(format: "%.1f MB/s", dataSource.transferSpeedMBps))")
+                        .monospacedDigit()
                 }
                 if dataSource.speedSamples.contains(where: { $0 > 0 }) {
                     TransferSparkline(samples: dataSource.speedSamples, accent: accent).accessibilityHidden(true)

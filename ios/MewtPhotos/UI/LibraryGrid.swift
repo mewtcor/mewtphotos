@@ -77,7 +77,8 @@ private struct LibraryCell: View {
                 .font(.title3)
                 .foregroundStyle(theme.accentColor)
             Text(item.fileExtension)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
                 .foregroundStyle(theme.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

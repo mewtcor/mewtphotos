@@ -147,6 +147,11 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         return backup.activePhaseText
     }
 
+    var runProgressPercent: Int? {
+        guard let backup = model.backup, backup.running, !backup.activeFileName.isEmpty else { return nil }
+        return cachedRunTotals?.progressPercent
+    }
+
     var activeFileProgress: Double {
         model.backup?.activeFileProgress ?? 0
     }
@@ -185,9 +190,9 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
             return "Off · Turn on to sync automatically over home Wi-Fi while charging."
         }
         if let last = history.lastAutomatic {
-            return "Armed · Last automatic attempt: \(last.date.formatted(date: .abbreviated, time: .shortened)) · \(last.outcome.title)"
+            return "On · Last automatic attempt: \(last.date.formatted(date: .abbreviated, time: .shortened)) · \(last.outcome.title)"
         }
-        return "Armed · iOS chooses when to run while charging on home Wi-Fi."
+        return "On · iOS chooses when to run while charging on home Wi-Fi."
     }
 
     var mediaItems: [MewtMediaItem] {
@@ -513,9 +518,13 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
 
     private func buildAlerts() -> [MewtAlertItem] {
         var list: [MewtAlertItem] = []
+        let run = (visibleRun?.finishedAt ?? visibleRun?.startedAt).map { String($0.timeIntervalSince1970) } ?? ""
 
         if let stopMessage = model.backup?.stopMessage {
-            list.append(MewtAlertItem(id: "stop", title: "Backup stopped", detail: stopMessage, isError: true))
+            // An attempt that never reached the server saves no run, so its history event tells two of them apart.
+            let attempt = history.events.first { [.started, .stopped, .failed, .attention, .finished, .complete].contains($0.outcome) }
+            list.append(MewtAlertItem(id: "stop", title: "Backup stopped", detail: stopMessage, isError: true,
+                                      occurrence: attempt?.id.uuidString ?? run))
         }
 
         if let record = visibleRun, let totals = cachedRunTotals {
@@ -532,7 +541,8 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
                     id: "failed",
                     title: "\(totals.failed) item\(totals.failed == 1 ? "" : "s") failed in last run",
                     detail: canShowNames ? "\(sample). \(advice)" : advice,
-                    isError: true
+                    isError: true,
+                    occurrence: run
                 ))
             }
             if totals.unavailable > 0 {
@@ -540,7 +550,8 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
                     id: "unavailable",
                     title: "\(totals.unavailable) item\(totals.unavailable == 1 ? "" : "s") unavailable",
                     detail: "iCloud-only or unsupported originals are skipped and never counted as backed up.",
-                    isError: false
+                    isError: false,
+                    occurrence: run
                 ))
             }
             if record.destination != nil, model.backup?.pcCountFailed == false,
@@ -573,7 +584,7 @@ final class AppModelUIAdapter: MewtPhotosUIDataSource {
         }
 
         if let error = model.errorText {
-            list.append(MewtAlertItem(id: "pair_error", title: "Server connection", detail: error, isError: true))
+            list.append(MewtAlertItem(id: "pair_error", title: "Server connection", detail: error, isError: true, occurrence: error))
         }
 
         if let backup = model.backup, !backup.photoAccess.canRun {

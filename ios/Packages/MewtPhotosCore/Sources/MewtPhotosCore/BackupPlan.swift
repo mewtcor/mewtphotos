@@ -108,6 +108,12 @@ public struct RunTotals: Codable, Equatable, Sendable {
         return problems == 0 ? sent : "\(sent) · \(problems) not sent"
     }
 
+    /// The same count as `progressText`, rounded down so 100 means every original was sent. Nil when nothing needs sending.
+    public var progressPercent: Int? {
+        let toSend = considered - alreadyOnPC
+        return toSend > 0 ? verified * 100 / toSend : nil
+    }
+
     /// Progress with the current phase. Once nothing is pending, only the closing library check remains.
     public func progressText(phase: String) -> String {
         "\(progressText) · \(finished ? "Finishing…" : phase)"

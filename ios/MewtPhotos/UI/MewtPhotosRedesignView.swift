@@ -17,7 +17,7 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
     @State private var showingAlerts: Bool = false
     @State private var showingQRScanner: Bool = false
     @State private var showingDiagnostics: Bool = false
-    @State private var hasUnreadAlerts: Bool = true
+    @AppStorage("mewt.ui.seenAlerts") private var seenAlerts = SeenAlerts()
     @State private var expandedItemID: String?
 
     private let scannerBuilder: (@escaping (String) -> Void) -> ScannerContent
@@ -71,9 +71,8 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
         .environment(\.mewtTheme, palette)
         .environment(\.thumbnailProvider, dataSource.thumbnails)
         .preferredColorScheme(activeTheme.colorScheme)
-        .onChange(of: dataSource.alerts) { _, alerts in
-            if !alerts.isEmpty { hasUnreadAlerts = true }
-        }
+        .onChange(of: dataSource.alerts) { updateSeenAlerts() }
+        .onChange(of: alertsSettled) { updateSeenAlerts() }
         .sensoryFeedback(trigger: dataSource.history.events) { old, new in
             guard hapticsEnabled else { return nil }
             switch BackupHistory.feedback(from: old, to: new) {
@@ -153,16 +152,28 @@ public struct MewtPhotosRedesignView<DataSource: MewtPhotosUIDataSource, Scanner
             server: dataSource.presentation.server,
             appearance: activeTheme,
             alertCount: dataSource.alerts.count,
-            showsUnread: hasUnreadAlerts,
+            showsUnread: seenAlerts.hasUnseen(in: alertKeys),
             toggleAppearance: {
                 themeRaw = (activeTheme == .boreal ? MewtTheme.borealNight : .boreal).rawValue
             },
             onOpenAlerts: {
-                hasUnreadAlerts = false
+                seenAlerts.markSeen(alertKeys)
                 showingAlerts = true
             },
             onOpenServer: { select(.server) }
         )
+    }
+
+    private var alertKeys: [String] { dataSource.alerts.map(\.seenKey) }
+
+    /// True once the library has been compared, so an alert that is missing now has really cleared.
+    private var alertsSettled: Bool {
+        dataSource.presentation.matchedCount != nil && !dataSource.isRecounting && !dataSource.isBackingUp
+    }
+
+    private func updateSeenAlerts() {
+        if showingAlerts { seenAlerts.markSeen(alertKeys) }
+        if alertsSettled { seenAlerts.forgetCleared(current: alertKeys) }
     }
 
     private func select(_ tab: MewtTab) {
@@ -252,7 +263,7 @@ struct ExpandableMediaRow: View {
                     StatusCapsule(status: item.status)
 
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(theme.textMuted)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
                 }
@@ -322,7 +333,7 @@ struct MediaDetails: View {
                     .foregroundStyle(theme.textMuted)
                 Spacer()
                 Text("\(item.resourceParts.count) part\(item.resourceParts.count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.caption2.monospaced())
                     .foregroundStyle(theme.textSecondary)
             }
 
@@ -334,21 +345,21 @@ struct MediaDetails: View {
 
             Divider().overlay(theme.border)
 
-            HStack(alignment: .top) {
+            AdaptiveRow(alignment: .top) {
                 Text(item.destinationSummary)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.caption2.monospaced())
                     .foregroundStyle(theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Text(item.shaSummary)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.caption2.monospaced())
                     .foregroundStyle(theme.accentColor)
             }
 
             if canRetry {
                 Button(action: onRetry) {
                     Label("Retry this item", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(theme.ctaForeground)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.ctaFill))
@@ -412,19 +423,19 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack {
+            AdaptiveRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(dataSource.photoAccessState.canRun ? "Full library access granted" : "Photo access required")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(dataSource.photoAccessState.canRun ? theme.ok : theme.warn)
                     Text("Library")
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.title2.weight(.bold))
                         .foregroundStyle(theme.textPrimary)
                 }
                 Spacer()
                 Button { dataSource.recountLibrary() } label: {
                     Label(dataSource.isRecounting ? "Checking" : "Recount", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(theme.textSecondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -448,17 +459,17 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             // Search Bar (pinned at top so it never overlaps filenames)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(theme.textMuted)
                 TextField("File name, e.g. IMG_4303", text: $searchText)
-                    .font(.system(size: 13, design: .monospaced))
+                    .font(.footnote.monospaced())
                     .foregroundStyle(theme.textPrimary)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
+                            .font(.subheadline)
                             .foregroundStyle(theme.textMuted)
                     }
                     .buttonStyle(.plain)
@@ -498,7 +509,7 @@ private struct LibraryBentoTab<DataSource: MewtPhotosUIDataSource>: View {
         if items.isEmpty {
             GlassCard(padding: 0) {
                 Text(searchText.isEmpty ? "No items in this filter." : "No item named \"\(searchText)\" is in this list.")
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(theme.textMuted)
                     .frame(maxWidth: .infinity)
                     .padding(24)
@@ -546,7 +557,7 @@ private struct PillSwitch<Option: Hashable & RawRepresentable>: View where Optio
     @Environment(\.mewtTheme) private var theme
 
     var body: some View {
-        HStack(spacing: 4) {
+        AdaptiveRow(spacing: 4) {
             ForEach(options, id: \.self) { option in
                 pill(option)
             }
@@ -568,8 +579,9 @@ private struct PillSwitch<Option: Hashable & RawRepresentable>: View where Optio
             withAnimation(ObsidianPalette.smoothCurve) { selection = option }
         } label: {
             Text(option.rawValue)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                .font(.caption.weight(isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? theme.textPrimary : theme.textMuted)
+                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -603,6 +615,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
     @AppStorage("mewt.ui.haptics") private var hapticsEnabled = true
     @State private var editingAddress: Bool = false
+    @State private var confirmingForget: Bool = false
     @State private var draftAddress: String = ""
     @State private var manualAddress: String = ""
     @State private var manualCode: String = ""
@@ -631,10 +644,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
         VStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Destination & Tools")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(theme.textSecondary)
                 Text("Server")
-                    .font(.system(size: 24, weight: .bold))
+                    .font(.title2.weight(.bold))
                     .foregroundStyle(theme.textPrimary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -652,12 +665,12 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
             toolsCard
 
-            HStack {
+            AdaptiveRow {
                 Text(dataSource.appVersionText)
                 Spacer()
                 Text("Plain HTTP · Local LAN")
             }
-            .font(.system(size: 10.5, design: .monospaced))
+            .font(.caption2.monospaced())
             .foregroundStyle(theme.textMuted)
             .padding(.horizontal, 4)
         }
@@ -666,7 +679,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     private var connectionCard: some View {
         GlassCard {
             VStack(spacing: 14) {
-                HStack(spacing: 12) {
+                AdaptiveRow(spacing: 12) {
                     Image(systemName: "server.rack")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(theme.accentColor)
@@ -678,10 +691,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(dataSource.isPaired ? dataSource.serverName : "No server paired")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(theme.textPrimary)
                         Text(dataSource.isPaired ? dataSource.serverAddress : dataSource.connectionSummary)
-                            .font(.system(size: 11.5, design: .monospaced))
+                            .font(.caption.monospaced())
                             .foregroundStyle(theme.textSecondary)
                             .lineLimit(2)
                     }
@@ -689,7 +702,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     Spacer()
 
                     Text(dataSource.presentation.server.label)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(dataSource.presentation.server == .online ? theme.ok : theme.warn)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -704,7 +717,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                         .disabled(dataSource.isPairingBusy || dataSource.isBackingUp)
 
                     Text(dataSource.connectionSummary)
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
@@ -722,7 +735,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             openAppSettings()
                         } label: {
                             Text("Open Settings")
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(.footnote.weight(.medium))
                                 .foregroundStyle(theme.textPrimary)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(RoundedRectangle(cornerRadius: 12).fill(theme.surfaceInner))
@@ -752,12 +765,12 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
 
         VStack(alignment: .leading, spacing: 8) {
             Text("OR PAIR MANUALLY")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .tracking(0.8)
                 .foregroundStyle(theme.textMuted)
 
             TextField("http://192.168.4.20:8788", text: $manualAddress)
-                .font(.system(size: 13, design: .monospaced))
+                .font(.footnote.monospaced())
                 .foregroundStyle(theme.textPrimary)
                 .keyboardType(.URL)
                 .autocorrectionDisabled()
@@ -768,7 +781,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
 
             TextField("Pairing code shown on dashboard", text: $manualCode)
-                .font(.system(size: 13, design: .monospaced))
+                .font(.footnote.monospaced())
                 .foregroundStyle(theme.textPrimary)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.characters)
@@ -782,7 +795,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 manualCode = ""
             } label: {
                 Text(dataSource.isPairingBusy ? "Pairing…" : "Pair")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(theme.textPrimary)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(RoundedRectangle(cornerRadius: 12).fill(theme.surfaceHover))
@@ -792,7 +805,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             .disabled(dataSource.isPairingBusy || manualAddress.isEmpty || manualCode.isEmpty)
 
             Text("If iOS asks for Local Network access, tap Allow, then press Pair again.")
-                .font(.system(size: 11))
+                .font(.caption2)
                 .foregroundStyle(theme.textMuted)
         }
     }
@@ -802,7 +815,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
             if editingAddress {
                 VStack(spacing: 8) {
                     TextField("http://192.168.4.20:8788", text: $draftAddress)
-                        .font(.system(size: 12.5, design: .monospaced))
+                        .font(.footnote.monospaced())
                         .foregroundStyle(theme.textPrimary)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
@@ -812,10 +825,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                         .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.accentColor, lineWidth: 1))
 
-                    HStack(spacing: 8) {
+                    AdaptiveRow(spacing: 8) {
                         Button("Cancel") { editingAddress = false }
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(theme.textSecondary)
                             .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceInner))
                             .buttonStyle(.plain)
@@ -825,7 +838,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                             editingAddress = false
                         }
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(theme.ctaForeground)
                         .background(RoundedRectangle(cornerRadius: 10).fill(theme.ctaFill))
                         .buttonStyle(.plain)
@@ -833,13 +846,13 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     }
                 }
             } else {
-                HStack(spacing: 8) {
+                AdaptiveRow(spacing: 8) {
                     Button {
                         draftAddress = dataSource.serverAddress
                         editingAddress = true
                     } label: {
                         Text("Edit address")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(theme.textPrimary)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(RoundedRectangle(cornerRadius: 12).fill(theme.surfaceInner))
@@ -848,16 +861,22 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        dataSource.forgetServer()
+                        confirmingForget = true
                     } label: {
                         Text("Forget server")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(theme.err)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(RoundedRectangle(cornerRadius: 12).fill(theme.errSoft))
                     }
                     .buttonStyle(.plain)
-                    .disabled(dataSource.isPairingBusy)
+                    .disabled(dataSource.isPairingBusy || dataSource.isBackingUp)
+                    .alert("Forget this server?", isPresented: $confirmingForget) {
+                        Button("Forget server", role: .destructive) { dataSource.forgetServer() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This iPhone will stop backing up until you pair it again. Photos already on the server stay there.")
+                    }
                 }
             }
         }
@@ -867,25 +886,25 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
     private var autoBackupCard: some View {
         GlassCard {
             let canSchedule = dataSource.isPaired && dataSource.photoAccessState.canRun
-            let isArmed = canSchedule && dataSource.autoBackup247Enabled
+            let isOn = canSchedule && dataSource.autoBackup247Enabled
             Toggle(isOn: $dataSource.autoBackup247Enabled) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                    AdaptiveRow(spacing: 6) {
                         Text("Automatic backup")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text(isArmed ? "Armed" : "Off")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(isArmed ? theme.ok : theme.accentColor)
+                        Text(isOn ? "On" : "Off")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(isOn ? theme.ok : theme.accentColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(
                                 RoundedRectangle(cornerRadius: 5)
-                                    .fill(isArmed ? theme.okSoft : theme.accentSoftFill)
+                                    .fill(isOn ? theme.okSoft : theme.accentSoftFill)
                             )
                     }
                     Text(dataSource.autoBackupStatusText)
-                        .font(.system(size: 11.5))
+                        .font(.caption)
                         .foregroundStyle(theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -934,12 +953,12 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 if activeTheme == .obsidian {
                     Divider().overlay(theme.border)
 
-                    HStack {
+                    AdaptiveRow {
                         Text("Accent")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(theme.textSecondary)
                         Spacer()
-                        HStack(spacing: 6) {
+                        AdaptiveRow(spacing: 6) {
                             ForEach(MewtAccent.allCases) { option in
                                 Button {
                                     withAnimation(ObsidianPalette.smoothCurve) {
@@ -949,7 +968,7 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                                     HStack(spacing: 5) {
                                         Circle().fill(option.color).frame(width: 8, height: 8)
                                         Text(option.displayName)
-                                            .font(.system(size: 12, weight: .medium))
+                                            .font(.caption.weight(.medium))
                                     }
                                     .padding(.horizontal, 10)
                                     .frame(minHeight: 34)
@@ -975,11 +994,11 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                 Button(action: onOpenDiagnostics) {
                     HStack {
                         Label("Stored parts of a photo or video", systemImage: "square.stack.3d.up")
-                            .font(.system(size: 13.5))
+                            .font(.footnote)
                             .foregroundStyle(theme.textPrimary)
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(theme.textMuted)
                     }
                     .padding(14)
@@ -995,15 +1014,15 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Label("Export diagnostics log", systemImage: "square.and.arrow.up")
-                                    .font(.system(size: 13.5))
+                                    .font(.footnote)
                                     .foregroundStyle(theme.textPrimary)
                                 Text("Files › On My iPhone › MewtPhotos")
-                                    .font(.system(size: 11))
+                                    .font(.caption2)
                                     .foregroundStyle(theme.textMuted)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(theme.textMuted)
                         }
                         .padding(14)
@@ -1015,10 +1034,10 @@ private struct ServerBentoTab<DataSource: MewtPhotosUIDataSource>: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Export diagnostics log")
-                                .font(.system(size: 13.5))
+                                .font(.footnote)
                                 .foregroundStyle(theme.textMuted)
                             Text("Log file appears after first run")
-                                .font(.system(size: 11))
+                                .font(.caption2)
                                 .foregroundStyle(theme.textMuted)
                         }
                         Spacer()
@@ -1043,15 +1062,15 @@ private struct PhotoAccessBanner: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 15))
+                    .font(.subheadline)
                     .foregroundStyle(theme.warn)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(state == .notDetermined ? "Photo access needed" : "Full photo access required")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(theme.warn)
                     Text(message)
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1060,7 +1079,7 @@ private struct PhotoAccessBanner: View {
             if state == .notDetermined {
                 Button(action: onAllowAccess) {
                     Text("Allow Access")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(theme.ctaForeground)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.ctaFill))
@@ -1071,7 +1090,7 @@ private struct PhotoAccessBanner: View {
                     openAppSettings()
                 } label: {
                     Text("Open Settings")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(theme.textPrimary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.surfaceHover))
@@ -1095,15 +1114,15 @@ struct AlertBannerCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 15))
+                .font(.subheadline)
                 .foregroundStyle(isError ? theme.err : theme.ok)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(isError ? theme.err : theme.ok)
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(.caption)
                     .foregroundStyle(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1141,17 +1160,17 @@ private struct AlertsSheetView: View {
                     VStack(spacing: 12) {
                         if alerts.isEmpty {
                             Text("No active alerts.")
-                                .font(.system(size: 13))
+                                .font(.footnote)
                                 .foregroundStyle(theme.textMuted)
                                 .padding(.top, 32)
                         } else {
                             ForEach(alerts) { alert in
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(alert.title)
-                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .font(.footnote.weight(.semibold))
                                         .foregroundStyle(alert.isError ? theme.err : theme.textPrimary)
                                     Text(alert.detail)
-                                        .font(.system(size: 12))
+                                        .font(.caption)
                                         .foregroundStyle(theme.textSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }

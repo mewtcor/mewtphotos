@@ -69,12 +69,18 @@ public struct MewtAlertItem: Identifiable, Hashable {
     public let title: String
     public let detail: String
     public let isError: Bool
+    /// Tells two alerts with the same wording apart, such as the same failure in a later run.
+    public let occurrence: String
 
-    public init(id: String, title: String, detail: String, isError: Bool) {
+    /// Leaves out `detail`, which can hold file names.
+    var seenKey: String { SeenAlerts.key(id: id, title: title, occurrence: occurrence) }
+
+    public init(id: String, title: String, detail: String, isError: Bool, occurrence: String = "") {
         self.id = id
         self.title = title
         self.detail = detail
         self.isError = isError
+        self.occurrence = occurrence
     }
 }
 
@@ -107,6 +113,7 @@ public protocol MewtPhotosUIDataSource: ObservableObject {
     var isBackingUp: Bool { get }
     var activeFileName: String { get }
     var activeItemProgressText: String? { get }
+    var runProgressPercent: Int? { get }
     var activeFileProgress: Double { get }
     var transferSpeedMBps: Double { get }
     var speedSamples: [Double] { get }
@@ -177,6 +184,7 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
     @Published public var isBackingUp: Bool = false
     @Published public var activeFileName: String = "IMG_8115.MOV"
     @Published public var activeItemProgressText: String? = "1 of 458 originals sent · Sending original…"
+    @Published public var runProgressPercent: Int? = 0
     @Published public var activeFileProgress: Double = 0.58
     @Published public var transferSpeedMBps: Double = 44.2
     @Published public var speedSamples: [Double] = [18, 26, 22, 34, 41, 38, 45, 42, 48, 44]
@@ -207,7 +215,7 @@ public final class PreviewMewtDataSource: MewtPhotosUIDataSource {
     @Published public var autoBackup247Enabled: Bool = true
     public var autoBackupStatusText: String {
         autoBackup247Enabled
-            ? "Armed · iOS chooses when to run while charging on home Wi-Fi."
+            ? "On · iOS chooses when to run while charging on home Wi-Fi."
             : "Off · Enable for overnight Wi-Fi sync while charging."
     }
 
