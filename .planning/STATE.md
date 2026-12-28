@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 current_phase: 08
 current_phase_name: Interface Redesign
 status: in progress
-stopped_at: Boreal v3 Phases 1-3 reviewed and committed. Native build and device checks pending. Phase 4 has not started.
+stopped_at: All build 46 work, including Boreal Phase 4, is committed and approved for an iOS build. Build 45 is on the iPhone.
 last_updated: "2026-12-28"
 last_activity: 2026-12-28
-last_activity_desc: Fixed three Boreal review findings. All 150 Swift tests, including the contract suite, and 79 server tests passed.
+last_activity_desc: Finished the build 46 changes, including Boreal Phase 4. All 162 Swift and 85 server tests passed.
 progress:
   total_phases: 8
   completed_phases: 7
@@ -26,7 +26,7 @@ See: .planning/PROJECT.md (updated 2026-10-11)
 
 ## Current Position
 
-Phase 08 remains open. The [build log](../docs/ios-builds.md) records device confirmation for builds 38 and 39. Builds 40 and 41 await recorded device checks. Boreal v3 Phases 1-3 are committed above the separate server commit `b0a8327`. Record the installed revision before attributing a result to a build.
+Phase 08 remains open. The [build log](../docs/ios-builds.md) records device confirmation for builds 38 and 39. Builds 40 and 41 await recorded device checks. Build 44 (`7997bcb`) was installed on the iPhone and showed five screen issues. Build 45 (`4c9f185`) contains the fixes and is installed; its Backup screen fixes work. The build 46 changes, including Boreal Phase 4, are committed; the build log shows whether build 46 exists yet. Boreal v3 Phases 1-3 are committed above the separate server commit `b0a8327`. Record the installed revision before attributing a result to a build.
 
 The current everyday destination is the [Mac mini](../docs/setup-linux-mint.md). Windows remains an optional server and the installation workstation. Earlier phase notes below describe decisions at the time they were made.
 
@@ -58,6 +58,7 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
+- Install build 46, then run the build 45 and 46 sections of the [device checklist](../docs/iphone-test-checklist.md).
 - ~~Device-check build 38~~ Done 2026-10-26: works on the phone, owner approved the UI. Check the branch and review status before any merge.
 - Check the installed build, saved pairing and overnight run status before testing the new interface. Preserve the current installation and backup data.
 - ~~Device-test Retry (REP-04)~~ Done 2026-10-26: forced failures, retried, phone totals matched the PC.
@@ -87,5 +88,5 @@ Items acknowledged and deferred, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-28
-Stopped at: Boreal v3 Phases 1-3 committed. Swift 6.1.2 unit and contract tests passed in Ubuntu WSL. Device result pending; see the build log for iOS builds.
+Stopped at: build 45 is installed and partly checked. All build 46 work, including Phase 4, is committed and approved for a build.
 Resume file: [Opus 5.6 handoff](../HANDOFF.md)

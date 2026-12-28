@@ -47,11 +47,50 @@ that would otherwise require changing a real archive. Do not remove a real compa
 - [ ] Check that the overnight setting and last overnight result remain distinct. Record actual
       scheduler observations separately from foreground runs.
 
-### Phase 4 · not implemented
+### Build 45 · fixes to confirm
 
+Install over build 44 without deleting the app, so pairing is kept.
+
+- [ ] After a recount, plain photos that keep a paired video no longer show Unavailable. The two
+      photos reported on build 44 show a normal status.
+- [ ] With nothing else pending, the screen can reach All backed up.
+- [ ] History, Stop, the options menu, Originals only and View all have no grey background.
+      With Button Shapes on, text buttons are underlined.
+- [ ] Rows fade out behind the bottom bar and none show below it. The last row can be reached.
+- [ ] While a backup is checking, no flat speed line appears. The graph appears once data is sent.
+- [ ] A finished batch says Finishing instead of Uploading. This may only show briefly.
+- [ ] A normal recount still completes. If possible, add a photo during one and check it is counted.
+
+### Build 46 · fixes to confirm
+
+- [ ] On the Server tab, Theme and Export diagnostics log have no grey background. The Theme menu
+      still changes the theme, and Export still opens the share sheet.
+- [ ] Backed-up items say On server. No item says Matched or Verified.
+- [ ] In Library > All, a newly backed-up item sits in date order with the older ones.
+- [ ] The On server filter lists every backed-up item, not only those from the last run.
+- [ ] Tapping the storage row on Backup opens Server, and its Storage card shows archive size, free
+      space and files stored. With the server unreachable, the card says details appear when connected.
+- [ ] Backup and its details say on server. No text says matched.
+- [ ] The larger folder fits without clipping, and the main button is still easy to reach.
+- [ ] If an item said Check parts because its two originals share a filename, a backup sends the
+      second file.
+
+- [ ] Library opens as a photo grid and scrolls smoothly through the whole library. Grid/List is remembered.
+- [ ] Filters and search work in both views. Tapping a grid photo opens its details.
+- [ ] Every tab has the same header. Tapping the server name opens Server.
+- [ ] Server shows connection and storage first. Check it paired, unpaired and offline.
+- [ ] After a backup, force-quit and reopen the app. The status settles on the correct result.
+- [ ] After the server update, the server count leaves out incomplete pairs, and a second original with
+      the same name and type is stored as `NAME (2).ext`.
+
+### Phase 4 · in build 46
+
+- [ ] During a backup, new photos slide into the folder and the glow drifts. Watch heat and battery.
 - [ ] Reduce Motion removes sliding prints and aurora drift.
-- [ ] Open Control Center, then the switcher. Private media is obscured in the switcher.
-      Temporary inactivity must not stop a run. Backgrounding follows the existing stop policy.
+- [ ] The phone vibrates on start, stop and a confirmed finish. It stays silent when the app opens,
+      on automatic backups, and with Vibration feedback off.
+- [ ] Open Control Center, then the switcher. Private media is obscured in the switcher, from every
+      tab and sheet. Temporary inactivity must not stop a run. Backgrounding follows the existing stop policy.
 
 For each check, record pass, fail, blocked or not implemented. Add real evidence to the
 [build log](ios-builds.md). The [design plan](boreal.md) explains expected behaviour.

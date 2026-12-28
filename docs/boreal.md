@@ -1,6 +1,6 @@
 # Mewt Photos for iPhone · Boreal v3
 
-**Paused after Phase 3.** See the [Opus 5.6 handoff](../HANDOFF.md) before editing. Phases 1–3 are implemented and committed. Device validation remains open. Phase 4 has not started. The original documentation patch was based on `0b82e27`. Local server commit `b0a8327` recognizes assets across pairings. See the [build log](ios-builds.md) for installed versions.
+**Phase 4 is implemented for build 46, with device checks pending.** See the [Opus 5.6 handoff](../HANDOFF.md) before editing. Phases 1–3 are implemented and committed. Build 44 showed five screen issues on the iPhone; build 45 contains the fixes and is installed. The build 46 changes include Phase 4; see the handoff. The original documentation patch was based on `0b82e27`. Local server commit `b0a8327` recognizes assets across pairings. See the [build log](ios-builds.md) for installed versions.
 
 ## First change
 
@@ -45,6 +45,8 @@ Keep operation, reachability, access, coverage freshness and previous results se
 - The adapter now supplies `presentation`. Checking, failed and invalidated comparisons suppress current coverage. Changing the pairing or photo access invalidates earlier evidence.
 - Current library counts come from one comparison. The server's held IDs can include assets from other pairings. Keep server-only IDs and archive file counts separate.
 - [The API](api.md#incremental-check) returns primary identifiers from `/assets/held`. A held ID alone does not prove a Live Photo or RAW pair is complete. Require evidence for each required part before claiming complete protection. A recount therefore also sends held Live Photo and RAW pairs to `/assets/check` with `paired: true` when the server advertises `pairAssetCheck`, and counts a pair without its companion as missing. If only IDs are known, as with an older server, use “Library items matched” and retain the backup action.
+- A plain photo can keep a paired video, for example a Live Photo with Live turned off. Treat it as a supported pair and check both parts. Show **Check parts** when an item is on the server but not every part can be confirmed. Reserve **Unavailable** for an item the last run skipped.
+- The library can change while the server is answering. Recount reads the identifiers again afterwards and repeats the check if they differ, up to three tries. If the library keeps changing, show no coverage result.
 - For a new upload, count a part only after `verified` or `duplicate`. A completed animation, sent byte count or finished run cannot substitute for confirmation. Unavailable iCloud originals, hidden-item limitations and excluded edits must remain visible where relevant.
 - Keep **Recount library**, **Verify archive** and **Back up** distinct. Archive verification acceptance and its finish timestamp do not prove a successful backup. A stale or failed run must not advance the success time.
 
@@ -63,7 +65,7 @@ Keep operation, reachability, access, coverage freshness and previous results se
 | Links | `#1E63B0` | `#89C7FF` |
 | Primary button | Mint with dark text | Mint with dark text |
 
-**Living folder.** The static folder uses up to three recent confirmed transfers, newest in the centre, with illustrated placeholders. Completion order comes from server acknowledgements. The Library list remains sorted for triage. Moving prints and the animated glow belong to Phase 4.
+**Living folder.** The static folder uses up to three recent confirmed transfers, newest in the centre, with illustrated placeholders. Completion order comes from server acknowledgements. The Library list remains sorted for triage. Moving prints and the animated glow are implemented for build 46, with device checks pending.
 
 **Thumbnail boundary.** [LibraryView.swift](../ios/MewtPhotos/LibraryView.swift) provides local-only PhotoKit previews. Visible rows cancel requests on disappearance. The in-memory cache uses limits of 72 images and 20 MiB. Photo library changes, foreground refresh, server switches and permission changes invalidate previews. Hidden or inaccessible assets use placeholders. Uploads still use original resources.
 
@@ -82,7 +84,7 @@ Keep operation, reachability, access, coverage freshness and previous results se
 
 ## Delivery and testing
 
-Phases 1–3 below describe implemented scope with device checks pending. Phases 4 and 5 remain ahead.
+Phases 1–4 below describe implemented scope with device checks pending. Phase 5 remains ahead.
 
 1. **Status model and previews.** Test stale success after a failed refresh, limited access, an empty library, server-only items, a missing companion, unavailable items and a finished run with failures. Cover the 4,889-item example above.
 2. **Static Backup screen.** Wire the adapter and preview fixtures. Verify both themes, existing settings, VoiceOver labels, large text and every existing action. Keep the engine and API unchanged.
