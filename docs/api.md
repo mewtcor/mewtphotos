@@ -24,7 +24,7 @@ Both routes require a paired device. On the current server, `freeBytes` falls ba
 when the space query fails. `storedFiles` and `storedBytes` aggregate the archive's file rows
 across devices. `verifyRunning` and `lastVerifyAt` describe an archive check. A finish time
 does not indicate whether every file passed. Older servers may omit optional fields.
-The native client also checks `oneShotMetadata` and `pairAssetCheck` before relying on them.
+The native client also checks `oneShotMetadata`, `pairAssetCheck` and `sameNamePairs` before relying on them.
 
 ## Sessions
 
@@ -72,6 +72,14 @@ When `oneShotMetadata` is true, the native client can include `assetId`, `hidden
 `pairName` and `lastModified` query parameters. The iOS fast path currently targets nonempty
 parts smaller than 16 MiB. A single-request upload cannot resume at a byte offset.
 
+## Parts of one photo
+
+Uploads sharing a `pairId` are filed in one folder, under one stem when their extensions differ. With
+`sameNamePairs`, two parts may have the same extension: each is then stored under its own collision-safe
+name, and neither replaces the other. The native app numbers the second (`IMG_1 (2).JPG`). Without that
+capability the server answers 409 `pair_name_taken` to the later part, so the app does not send it.
+Byte-identical parts are stored as one file, with a record for each.
+
 ## Incremental check
 
 `GET /files/<sha256>` → `{ known: true, status: "stored", path }` or `{ known: false, status: "missing" }`.
@@ -84,13 +92,17 @@ history and resumable work to the selected server URL and device ID.
 
 | Route | Meaning |
 | --- | --- |
-| `GET /assets/count` | `{ stored }` counts distinct held asset IDs, including IDs no longer in the phone library. |
+| `GET /assets/count` | `{ stored }` counts complete photos by asset ID, including IDs no longer in the phone library. |
 | `GET /assets/held` | `{ assetIds }` lists the IDs the client compares with its local scan. |
 | `POST /assets/check` | Send `{ items: [{ assetId?, sha256?, paired? }, ...] }`, up to 5,000 entries. The response `{ known: boolean[] }` preserves input order. |
 
 For an ID to be held, a verified or duplicate upload must link it to a file whose last
-verification passed and whose on-disk size still matches. The count and list do not
-separately check companion resources.
+verification passed and whose on-disk size still matches. The list does not separately
+check companion resources.
+
+The count leaves out a pair whose other part is not on disk. A pair is recognised by the
+`pairId` on its main upload. Main files sent without `pairId` by older builds cannot be
+recognised as pairs, so they are counted whether or not the other part was stored.
 
 For an ID-based check on a server advertising `pairAssetCheck`, set `paired: true` for a
 Live Photo or RAW pair. The server checks the primary and the linked companion before

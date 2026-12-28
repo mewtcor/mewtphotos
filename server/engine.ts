@@ -105,8 +105,9 @@ function classify(ctx: Ctx, filename: string, err: unknown): HttpError {
     return new HttpError(507, 'insufficient_space', 'The backup drive is full.');
   }
   if (code === 'EACCES' || code === 'EPERM') {
-    ctx.log('error', 'permission_denied', `Windows denied access while saving "${filename}". Check that the backup folder is writable and not blocked by antivirus or Controlled Folder Access.`);
-    return new HttpError(500, 'permission_denied', 'Windows denied access to the backup folder.');
+    const windows = process.platform === 'win32';
+    ctx.log('error', 'permission_denied', `${windows ? 'Windows' : 'The server'} denied access while saving "${filename}". Check that the backup folder is writable${windows ? ' and not blocked by antivirus or Controlled Folder Access' : ' by the server'}.`);
+    return new HttpError(500, 'permission_denied', 'The server was denied access to the backup folder.');
   }
   if (code === 'UPLOAD_TIMEOUT') {
     ctx.log('warn', 'upload_timeout', `Upload timed out: no data arrived for ${timeouts.chunkIdleMs / 1000}s while receiving "${filename}". Check the Wi-Fi signal; the upload can resume.`);
@@ -158,7 +159,9 @@ export async function createUpload(ctx: Ctx, device: DeviceRow, body: z.infer<ty
       ? get<UploadRow>(ctx.db, `SELECT * FROM uploads WHERE session_id = ? AND asset_id = ? AND size = ? AND status IN ('verified', 'duplicate') LIMIT 1`, body.sessionId, body.assetId, body.size)
       : undefined;
   // Reported as a duplicate, as a re-announced known hash always has been: nothing new was stored.
-  if (same) return { ...resultOf(ctx, same.id), status: 'duplicate' };
+  // Except a pair's main file with the same bytes as its other part: it needs its own record, or the photo never counts.
+  const otherPart = !!body.assetId && same?.asset_id === null && same.pair_id === body.assetId;
+  if (same && !otherPart) return { ...resultOf(ctx, same.id), status: 'duplicate' };
   const now = Date.now();
   const id = randomUUID();
   const insert = (status: string, tempPath: string, extra: { sha256?: string; fileId?: number } = {}) =>
@@ -395,7 +398,8 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
   const { name: stem, ext } = path.parse(upload.filename);
   let target = '';
   let adopted = false;
-  if (mate) {
+  // Two originals of one type cannot share a stem: the later one keeps its own name beside the other.
+  if (mate && path.extname(mate.path).toLowerCase() !== ext.toLowerCase()) {
     const desiredName = `${path.parse(mate.path).name}${ext}`;
     const existingName = existingByLower.get(desiredName.toLowerCase());
     const candidate = resolveInside(dir, existingName ?? desiredName);
@@ -412,7 +416,7 @@ async function place(ctx: Ctx, upload: UploadRow, sha256: string, e2e: boolean, 
     for (let n = 1; n <= 10_000 && !target; n++) {
       const stemN = n === 1 ? stem : `${stem} (${n})`;
       // A pair's first part also needs the other part's name free, so the two still match when stored.
-      if (pairExt && existingByLower.has(`${stemN}${pairExt}`.toLowerCase())) continue;
+      if (pairExt && pairExt.toLowerCase() !== ext.toLowerCase() && existingByLower.has(`${stemN}${pairExt}`.toLowerCase())) continue;
       const desiredName = `${stemN}${ext}`;
       const existingName = existingByLower.get(desiredName.toLowerCase());
       const candidate = resolveInside(dir, existingName ?? desiredName);
@@ -580,7 +584,7 @@ export function sessionSummary(db: Db, sessionId: string): SessionSummary | null
     if (failed > 0) parts.push(`${failed} failed`);
     if (s.unavailable_count > 0) parts.push(`${s.unavailable_count} could not be read on the iPhone`);
     const missing = selected - safe - failed - s.unavailable_count - n('cancelled');
-    if (missing > 0) parts.push(`${missing} never reached this computer`);
+    if (missing > 0) parts.push(`${missing} never reached the server`);
     if (n('cancelled') > 0) parts.push(`${n('cancelled')} cancelled`);
     message = `${parts.join('; ')}. Complete iPhone photo library coverage has not been verified.`;
   }

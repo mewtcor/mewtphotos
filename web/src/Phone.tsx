@@ -56,7 +56,7 @@ function Pair({ onPaired }: { onPaired: () => void }) {
   return (
     <form className="card" onSubmit={submit}>
       <h2>Pair this iPhone</h2>
-      <p className="muted">Enter the pairing code shown on the Windows dashboard. Scanning its QR code fills this in for you. You only do this once.</p>
+      <p className="muted">Enter the pairing code shown on the server dashboard. Scanning its QR code fills this in for you. You only do this once.</p>
       <label>
         Pairing code
         <input value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" autoCorrect="off" spellCheck={false} required />

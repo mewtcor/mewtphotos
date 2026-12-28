@@ -172,7 +172,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     const present = Object.values(os.networkInterfaces()).some((addrs) => addrs?.some((a) => a.address === opts.lanIp));
     if (!present) {
       restartRequired = true;
-      ctx.log('error', 'restart_required', `This computer's network address changed (was ${opts.lanIp}). Server restart required: close and relaunch the backup app, then reconnect the iPhone.`);
+      ctx.log('error', 'restart_required', `The server's network address changed (was ${opts.lanIp}). Server restart required: restart Mewt Photos on the server, then reconnect the iPhone.`);
     }
   }, 15_000);
   speedTimer.unref();
@@ -209,7 +209,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   function requireDevice(req: FastifyRequest): DeviceRow {
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
     const device = token && get<DeviceRow>(db, 'SELECT id, name FROM devices WHERE token_hash = ? AND revoked_at IS NULL', hashToken(token));
-    if (!device) throw new HttpError(401, 'unauthorized', 'This device is not paired. Scan the QR code on the Windows dashboard.');
+    if (!device) throw new HttpError(401, 'unauthorized', 'This device is not paired. Scan the QR code on the server dashboard.');
     lastDeviceActivity = Date.now();
     run(db, 'UPDATE devices SET last_seen_at = ? WHERE id = ? AND COALESCE(last_seen_at, 0) < ?', Date.now(), device.id, Date.now() - 60_000);
     return device;
@@ -308,6 +308,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
       lastVerifyAt,
       oneShotMetadata: true,
       pairAssetCheck: true,
+      sameNamePairs: true,
     };
   });
 
@@ -504,25 +505,36 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     return { known };
   });
 
-  // Every asset identifier the PC holds, from any pairing. Same rule as /assets/check: an asset counts only
-  // while a stored copy is still on disk at the recorded size.
-  async function heldAssetIds(): Promise<Set<string>> {
-    const rows = all<{ asset_id: string; sha256: string }>(
+  /** Ids whose recorded file is still on disk, by the same rule as `storedOnDisk`, from one joined query. */
+  async function idsOnDisk(column: 'asset_id' | 'pair_id', where: string): Promise<Set<string>> {
+    const rows = all<{ id: string; path: string; size: number }>(
       db,
-      `SELECT DISTINCT u.asset_id, f.sha256 FROM uploads u JOIN files f ON f.id = u.file_id
-       WHERE u.asset_id IS NOT NULL AND u.status IN ('verified', 'duplicate')`,
+      `SELECT DISTINCT u.${column} AS id, f.path, f.size FROM uploads u JOIN files f ON f.id = u.file_id
+       WHERE ${where} AND u.status IN ('verified', 'duplicate') AND f.verify_status = 'ok'`,
     );
-    const held = new Set<string>();
+    const ids = new Set<string>();
     for (const row of rows) {
-      if (!held.has(row.asset_id) && (await storedOnDisk(row.sha256))) held.add(row.asset_id);
+      if (!ids.has(row.id) && (await stat(row.path).then((s) => s.isFile() && s.size === row.size, () => false))) ids.add(row.id);
     }
-    return held;
+    return ids;
   }
 
-  // How many photos the PC holds, so the app can show its own total next to the PC's (REP-02).
+  // Every asset identifier the server holds, from any pairing: a stored main file, whether or not it is a pair.
+  const heldAssetIds = () => idsOnDisk('asset_id', 'u.asset_id IS NOT NULL');
+
+  // How many complete photos the server holds, so the app can show its own total next to it (REP-02). A photo
+  // recorded as a pair also needs its other part on disk, as /assets/check requires.
   app.get(`${API}/assets/count`, async (req): Promise<AssetCount> => {
     requireDevice(req);
-    return { stored: (await heldAssetIds()).size };
+    const held = await heldAssetIds();
+    const pairs = all<{ asset_id: string }>(
+      db,
+      `SELECT DISTINCT asset_id FROM uploads
+       WHERE asset_id IS NOT NULL AND pair_id IS NOT NULL AND status IN ('verified', 'duplicate')`,
+    );
+    const companions = await idsOnDisk('pair_id', 'u.pair_id IS NOT NULL AND u.asset_id IS NULL');
+    const incomplete = pairs.filter((p) => held.has(p.asset_id) && !companions.has(p.asset_id));
+    return { stored: held.size - incomplete.length };
   });
 
   // Every held identifier, so the app can compare its library with the PC and list what is missing (coverage).

@@ -198,4 +198,6 @@ export interface ClientStatus {
   oneShotMetadata?: boolean;
   /** True when POST /api/v1/assets/check verifies both parts of paired assets when `paired: true` is sent. */
   pairAssetCheck?: boolean;
+  /** Two originals of one type can be stored for one photo, under two names. */
+  sameNamePairs?: boolean;
 }

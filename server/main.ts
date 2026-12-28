@@ -46,7 +46,7 @@ try {
     console.error(`\nPort ${port} is in use by another program (not this app).`);
     console.error(`Start on a different port:  .\\scripts\\start-backup.ps1 -Port ${port + 1}\n`);
   } else if (code === 'EADDRNOTAVAIL') {
-    console.error(`\nCannot listen on ${lanIp}: that address is not on this computer. Check the Wi-Fi connection (or MEWTPHOTOS_HOST).\n`);
+    console.error(`\nCannot listen on ${lanIp}: that address is not on this server. Check its network connection (or MEWTPHOTOS_HOST).\n`);
   } else {
     console.error('\nThe server could not start:', err);
   }
@@ -56,7 +56,7 @@ try {
 }
 
 console.log('\n  iPhone Photo Backup is running\n');
-console.log(`  Dashboard (this PC):  ${dashboard}`);
+console.log(`  Server dashboard:     ${dashboard}`);
 console.log(`  Backup folder:        ${ctx.settings().destination}`);
 if (lanIp) {
   const phoneUrl = `http://${lanIp}:${port}`;
@@ -65,11 +65,11 @@ if (lanIp) {
   console.log(`  Pairing code:         ${code}  (valid 10 minutes; the dashboard always shows the current one)\n`);
   console.log(await QRCode.toString(`${phoneUrl}/#pair=${code}`, { type: 'terminal', small: true }));
   console.log('  Scan the QR code with the iPhone camera (same Wi-Fi network).');
-  console.log('  If Windows asks whether to allow Node.js on the network, allow it for Private networks only.');
+  if (process.platform === 'win32') console.log('  If Windows asks whether to allow Node.js on the network, allow it for Private networks only.');
   console.log('  Note: traffic is plain HTTP, unencrypted, and stays on your local network.');
 } else {
   console.log('\n  No Wi-Fi/Ethernet address was found, so the iPhone cannot connect yet.');
-  console.log('  Connect this PC to the same Wi-Fi as the iPhone and restart.');
+  console.log('  Connect the server to the same network as the iPhone and restart.');
 }
 console.log(`\n  Log file: ${logFile}`);
 console.log(daemon

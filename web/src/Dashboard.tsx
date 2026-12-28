@@ -19,7 +19,7 @@ function Connect({ pairing, server }: { pairing: PairingInfo | null; server: Ove
     return (
       <section className="card warn">
         <h2>iPhone cannot connect yet</h2>
-        <p>No Wi-Fi or Ethernet address was found on this computer. Connect it to the same Wi-Fi network as the iPhone, then restart the backup app.</p>
+        <p>No Wi-Fi or Ethernet address was found on the server. Connect it to the same network as the iPhone, then restart Mewt Photos on the server.</p>
       </section>
     );
   }
@@ -29,13 +29,13 @@ function Connect({ pairing, server }: { pairing: PairingInfo | null; server: Ove
       <div>
         <h2>Connect the iPhone</h2>
         <ol>
-          <li>Put the iPhone on the same Wi-Fi network as this computer.</li>
+          <li>Put the iPhone on the same network as the server.</li>
           <li>Scan the QR code with the iPhone camera, or open <code>{server.lanUrl}</code> in Safari.</li>
           <li>First time only: confirm the pairing code <code className="code">{pairing.code}</code></li>
         </ol>
         <p className="muted small">The code changes after each use and every 10 minutes. An already-paired iPhone just opens the page.</p>
         <p className="muted small">Traffic uses plain HTTP: it never leaves your local network, but it is not encrypted. Use it on Wi-Fi you trust.</p>
-        <p className="muted small">iPhone cannot open the page? Check both devices are on the same Wi-Fi (not a guest network), and that Windows Firewall allows Node.js on <i>Private</i> networks. See docs/troubleshooting.md.</p>
+        <p className="muted small">iPhone cannot open the page? Check both devices are on the same Wi-Fi (not a guest network), and that the server’s firewall allows connections from your local network. See docs/troubleshooting.md.</p>
       </div>
     </section>
   );
@@ -230,7 +230,7 @@ function DashboardView({ onLoginRequired }: { onLoginRequired: () => void }) {
         {server.adminAccess === 'session' && <button className="logout" onClick={() => void logout()}>Log out</button>}
       </header>
       {error && <div className="card warn">{error}</div>}
-      {server.restartRequired && <div className="card warn"><b>Server restart required.</b> This computer’s network address changed. Close the backup app, start it again, and reconnect the iPhone.</div>}
+      {server.restartRequired && <div className="card warn"><b>Server restart required.</b> The server’s network address changed. Restart Mewt Photos on the server, then reconnect the iPhone.</div>}
 
       <Connect pairing={pairing} server={server} />
 
